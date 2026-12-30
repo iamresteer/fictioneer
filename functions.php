@@ -876,6 +876,12 @@ if ( ! is_admin() ) {
 require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_resource-card.php';
 
 /**
+ * Shared Hub Sync (verified JSON import/export) engine.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_hub-sync.php';
+
+/**
  * Downloads HQ (fcn_download CPT) feature.
  */
 

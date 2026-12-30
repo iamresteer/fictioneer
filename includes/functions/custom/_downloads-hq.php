@@ -48,6 +48,8 @@ function fictioneer_downloads_hq_asset_version( $relative_path ) {
 
 function fictioneer_downloads_hq_defaults() : array {
   return array(
+    'sync_uid' => '',
+    'version_code' => '1.0.0',
     'author' => '',
     'edition' => '',
     'isbn' => '',
@@ -73,8 +75,12 @@ function fictioneer_downloads_hq_defaults() : array {
 function fictioneer_downloads_hq_get_data( $post_id ) : array {
   $defaults = fictioneer_downloads_hq_defaults();
   $stored = get_post_meta( $post_id, 'fictioneer_download_data', true );
+  $mirrored_uid = fictioneer_hub_sync_sanitize_uid( get_post_meta( $post_id, '_fcn_sync_uid', true ) );
+  $raw_mirrored_version = get_post_meta( $post_id, '_fcn_version_code', true );
 
   if ( ! is_array( $stored ) ) {
+    $defaults['sync_uid'] = $mirrored_uid;
+    $defaults['version_code'] = fictioneer_hub_sync_normalize_version( $raw_mirrored_version );
     return $defaults;
   }
 
@@ -84,6 +90,14 @@ function fictioneer_downloads_hq_get_data( $post_id ) : array {
   foreach ( $text_keys as $key ) {
     $data[ $key ] = is_string( $data[ $key ] ) ? $data[ $key ] : '';
   }
+
+  $stored_uid = fictioneer_hub_sync_sanitize_uid( $data['sync_uid'] );
+  $data['sync_uid'] = $mirrored_uid !== '' ? $mirrored_uid : $stored_uid;
+
+  $version_source = ( is_string( $raw_mirrored_version ) && trim( $raw_mirrored_version ) !== '' )
+    ? $raw_mirrored_version
+    : ( is_string( $data['version_code'] ) ? $data['version_code'] : '' );
+  $data['version_code'] = fictioneer_hub_sync_normalize_version( $version_source );
 
   $downloads = [];
 
@@ -227,10 +241,15 @@ function fictioneer_downloads_hq_add_shortcode_column( array $columns ) : array 
 
   foreach ( $columns as $key => $label ) {
     if ( $key === 'date' ) {
+      $updated['fictioneer_download_version'] = __( 'Version', 'fictioneer' );
       $updated['fictioneer_download_shortcode'] = __( 'Shortcode', 'fictioneer' );
     }
 
     $updated[ $key ] = $label;
+  }
+
+  if ( ! isset( $updated['fictioneer_download_version'] ) ) {
+    $updated['fictioneer_download_version'] = __( 'Version', 'fictioneer' );
   }
 
   if ( ! isset( $updated['fictioneer_download_shortcode'] ) ) {
@@ -242,18 +261,33 @@ function fictioneer_downloads_hq_add_shortcode_column( array $columns ) : array 
 add_filter( 'manage_fcn_download_posts_columns', 'fictioneer_downloads_hq_add_shortcode_column' );
 
 /**
- * Render Shortcode column value with Copy button.
+ * Render Version and Shortcode columns on `Downloads → All Downloads`.
  *
  * @param string $column   Column key.
  * @param int    $post_id  Post ID.
  */
 
 function fictioneer_downloads_hq_render_shortcode_column( $column, $post_id ) {
+  $post_id = absint( $post_id );
+
+  if ( $column === 'fictioneer_download_version' ) {
+    $data = fictioneer_downloads_hq_get_data( $post_id );
+    $uid = (string) $data['sync_uid'];
+    $short_uid = strlen( $uid ) > 14 ? substr( $uid, 0, 14 ) . '…' : $uid;
+    ?>
+    <span class="fcn-dl-version-col__badge"><?php echo esc_html( $data['version_code'] ); ?></span>
+    <?php if ( $uid !== '' ) : ?>
+      <span class="fcn-dl-version-col__uid" title="<?php echo esc_attr( $uid ); ?>"><?php echo esc_html( $short_uid ); ?></span>
+    <?php endif; ?>
+    <?php
+    return;
+  }
+
   if ( $column !== 'fictioneer_download_shortcode' ) {
     return;
   }
 
-  $shortcode = sprintf( '[fictioneer_download id="%d"]', absint( $post_id ) );
+  $shortcode = sprintf( '[fictioneer_download id="%d"]', $post_id );
   ?>
   <div class="fcn-dl-shortcode fcn-dl-shortcode--column" data-fcn-dl-copy-wrap>
     <input
@@ -347,6 +381,14 @@ function fictioneer_downloads_hq_admin_assets( $hook ) {
         'mediaTitle' => __( 'Select Download File', 'fictioneer' ),
         'mediaButton' => __( 'Use File', 'fictioneer' )
       )
+    );
+
+    wp_enqueue_script(
+      'fictioneer-hub-sync-admin',
+      get_template_directory_uri() . '/assets/js/hub-sync-admin.js',
+      [],
+      fictioneer_downloads_hq_asset_version( 'assets/js/hub-sync-admin.js' ),
+      true
     );
   }
 }
@@ -505,6 +547,49 @@ function fictioneer_render_download_details_metabox( $post ) {
       <?php esc_html_e( 'Set the Cover Image using the Featured Image panel in the sidebar.', 'fictioneer' ); ?>
     </p>
 
+    <div class="fcn-dl-sync-fields">
+      <div class="fcn-rc-admin__field" data-fcn-dl-uid-wrap>
+        <label class="fcn-rc-admin__label" for="fcn-dl-sync-uid">
+          <?php esc_html_e( 'Unique Sync ID', 'fictioneer' ); ?>
+        </label>
+        <input
+          type="text"
+          id="fcn-dl-sync-uid"
+          name="fictioneer_download_data[sync_uid]"
+          value="<?php echo esc_attr( $data['sync_uid'] !== '' ? $data['sync_uid'] : '' ); ?>"
+          placeholder="<?php esc_attr_e( 'Auto-generated on save (dl-...)', 'fictioneer' ); ?>"
+          class="widefat code"
+          readonly
+          data-fcn-dl-uid-input
+        >
+        <div class="fcn-dl-uid-controls">
+          <label class="fcn-rc-admin__checkbox">
+            <input type="checkbox" value="1" data-fcn-dl-uid-unlock>
+            <span><?php esc_html_e( 'Allow editing Sync ID', 'fictioneer' ); ?></span>
+          </label>
+          <label class="fcn-rc-admin__checkbox">
+            <input type="checkbox" name="fictioneer_download_data[regenerate_sync_uid]" value="1">
+            <span><?php esc_html_e( 'Regenerate new ID on save', 'fictioneer' ); ?></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="fcn-rc-admin__field">
+        <label class="fcn-rc-admin__label" for="fcn-dl-version-code">
+          <?php esc_html_e( 'Version Code', 'fictioneer' ); ?>
+        </label>
+        <input
+          type="text"
+          id="fcn-dl-version-code"
+          name="fictioneer_download_data[version_code]"
+          value="<?php echo esc_attr( $data['version_code'] ); ?>"
+          placeholder="1.0.0"
+          maxlength="64"
+          class="widefat code"
+        >
+      </div>
+    </div>
+
     <div class="fcn-rc-admin__grid">
       <?php foreach ( $text_fields as $key => $label ) : ?>
         <div class="fcn-rc-admin__field">
@@ -630,6 +715,22 @@ function fictioneer_save_download_metabox( $post_id ) {
     : [];
 
   $data = fictioneer_downloads_hq_defaults();
+  $existing_uid = fictioneer_hub_sync_sanitize_uid( get_post_meta( $post_id, '_fcn_sync_uid', true ) );
+  $regenerate = ! empty( $raw['regenerate_sync_uid'] );
+
+  if ( $regenerate ) {
+    $sync_uid = fictioneer_hub_sync_generate_uid( 'dl' );
+  } else {
+    $submitted_uid = isset( $raw['sync_uid'] ) ? fictioneer_hub_sync_sanitize_uid( $raw['sync_uid'] ) : '';
+    $sync_uid = $submitted_uid !== ''
+      ? $submitted_uid
+      : ( $existing_uid !== '' ? $existing_uid : fictioneer_hub_sync_generate_uid( 'dl' ) );
+  }
+
+  $version_code = fictioneer_hub_sync_normalize_version( $raw['version_code'] ?? '' );
+  $data['sync_uid'] = $sync_uid;
+  $data['version_code'] = $version_code;
+
   $text_keys = ['author', 'edition', 'isbn', 'publisher', 'pub_date', 'language', 'length', 'format', 'file_size'];
   $has_content = false;
 
@@ -681,14 +782,85 @@ function fictioneer_save_download_metabox( $post_id ) {
     }
   }
 
+  // Always mirror indexed sync keys
+  update_post_meta( $post_id, '_fcn_sync_uid', $sync_uid );
+  update_post_meta( $post_id, '_fcn_version_code', $version_code );
+
   if ( ! $has_content ) {
-    delete_post_meta( $post_id, 'fictioneer_download_data' );
+    update_post_meta(
+      $post_id,
+      'fictioneer_download_data',
+      array(
+        'sync_uid' => $sync_uid,
+        'version_code' => $version_code
+      )
+    );
+  } else {
+    update_post_meta( $post_id, 'fictioneer_download_data', $data );
+  }
+
+  // Warn (never overwrite) if another non-trashed download shares this ID + Version
+  $module = fictioneer_hub_sync_get_module( 'downloads' );
+
+  if ( is_array( $module ) ) {
+    $matches = fictioneer_hub_sync_find_matches( $module, $sync_uid, $version_code, '', $post_id );
+
+    if ( ! empty( $matches['by_uid_version'] ) ) {
+      $user_id = get_current_user_id();
+      set_transient(
+        "fcn_dl_dup_warn_{$user_id}",
+        array(
+          'sync_uid' => $sync_uid,
+          'version_code' => $version_code,
+          'conflict_ids' => array_slice( $matches['by_uid_version'], 0, 5 )
+        ),
+        60
+      );
+    }
+  }
+}
+add_action( 'save_post', 'fictioneer_save_download_metabox' );
+
+/**
+ * Show admin warning notice if a saved download duplicates another item's Sync ID + Version.
+ */
+
+function fictioneer_downloads_hq_duplicate_notice() {
+  $screen = get_current_screen();
+
+  if ( ! $screen || $screen->post_type !== 'fcn_download' ) {
     return;
   }
 
-  update_post_meta( $post_id, 'fictioneer_download_data', $data );
+  $user_id = get_current_user_id();
+  $key = "fcn_dl_dup_warn_{$user_id}";
+  $warning = get_transient( $key );
+
+  if ( ! is_array( $warning ) || empty( $warning['conflict_ids'] ) ) {
+    return;
+  }
+
+  delete_transient( $key );
+
+  $ids = array_map( 'absint', (array) $warning['conflict_ids'] );
+  ?>
+  <div class="notice notice-warning is-dismissible">
+    <p>
+      <?php
+        echo esc_html(
+          sprintf(
+            __( 'Warning: Sync ID "%1$s" with Version "%2$s" is already used by Download post ID(s): %3$s. Both posts were kept — consider incrementing the Version Code or regenerating the Sync ID.', 'fictioneer' ),
+            (string) ( $warning['sync_uid'] ?? '' ),
+            (string) ( $warning['version_code'] ?? '' ),
+            implode( ', ', $ids )
+          )
+        );
+      ?>
+    </p>
+  </div>
+  <?php
 }
-add_action( 'save_post', 'fictioneer_save_download_metabox' );
+add_action( 'admin_notices', 'fictioneer_downloads_hq_duplicate_notice' );
 
 // =============================================================================
 // FRONTEND ASSETS & RENDERING
@@ -822,14 +994,21 @@ function fictioneer_render_download_card_html( $post_id, $mark_shown = true ) : 
       <div class="fcn-download-card__main">
         <?php if ( $title !== '' || $data['note'] !== '' ) : ?>
           <div class="fcn-download-card__header">
-            <?php if ( $title !== '' ) : ?>
-              <h3 class="fcn-download-card__title">
-                <?php if ( ! $is_self ) : ?>
-                  <a href="<?php echo esc_url( (string) get_permalink( $post_id ) ); ?>"><?php echo esc_html( $title ); ?></a>
-                <?php else : ?>
-                  <?php echo esc_html( $title ); ?>
+            <?php if ( $title !== '' || $data['version_code'] !== '' ) : ?>
+              <div class="fcn-download-card__title-row">
+                <?php if ( $title !== '' ) : ?>
+                  <h3 class="fcn-download-card__title">
+                    <?php if ( ! $is_self ) : ?>
+                      <a href="<?php echo esc_url( (string) get_permalink( $post_id ) ); ?>"><?php echo esc_html( $title ); ?></a>
+                    <?php else : ?>
+                      <?php echo esc_html( $title ); ?>
+                    <?php endif; ?>
+                  </h3>
                 <?php endif; ?>
-              </h3>
+                <?php if ( $data['version_code'] !== '' ) : ?>
+                  <span class="fcn-download-version-badge"><?php echo esc_html( $data['version_code'] ); ?></span>
+                <?php endif; ?>
+              </div>
             <?php endif; ?>
             <?php if ( $data['note'] !== '' ) : ?>
               <p class="fcn-download-card__note"><?php echo nl2br( esc_html( $data['note'] ) ); ?></p>
@@ -1089,9 +1268,14 @@ function fictioneer_downloads_list( $args = [] ) {
                   <?php endif; ?>
 
                   <div class="fcn-download-grid-card__main">
-                    <h3 class="fcn-download-grid-card__title">
-                      <a href="<?php echo esc_url( $item_url ); ?>"><?php echo esc_html( $display_title ); ?></a>
-                    </h3>
+                    <div class="fcn-download-grid-card__title-row">
+                      <h3 class="fcn-download-grid-card__title">
+                        <a href="<?php echo esc_url( $item_url ); ?>"><?php echo esc_html( $display_title ); ?></a>
+                      </h3>
+                      <?php if ( $data['version_code'] !== '' ) : ?>
+                        <span class="fcn-download-version-badge"><?php echo esc_html( $data['version_code'] ); ?></span>
+                      <?php endif; ?>
+                    </div>
 
                     <?php if ( ! empty( $brief_meta ) ) : ?>
                       <p class="fcn-download-grid-card__meta"><?php echo esc_html( implode( ' · ', $brief_meta ) ); ?></p>
@@ -1147,3 +1331,352 @@ function fictioneer_downloads_list( $args = [] ) {
   <?php
 }
 add_action( 'fictioneer_downloads_after_content', 'fictioneer_downloads_list', 30 );
+
+// =============================================================================
+// HUB SYNC MODULE REGISTRATION (`downloads`)
+// =============================================================================
+
+/**
+ * Build canonical export item for a single `fcn_download` post.
+ *
+ * @param WP_Post $post    Post object.
+ * @param array   $module  Module configuration.
+ *
+ * @return array Canonical export item (without local IDs or timestamps).
+ */
+
+function fictioneer_downloads_hub_export_item( WP_Post $post, array $module ) : array {
+  $data = fictioneer_downloads_hq_get_data( $post->ID );
+  $uid = fictioneer_hub_sync_sanitize_uid( $data['sync_uid'] );
+  $version = fictioneer_hub_sync_normalize_version( $data['version_code'] );
+
+  $taxonomies = [];
+
+  foreach ( ['category', 'post_tag', 'fcn_genre'] as $tax ) {
+    $terms = get_the_terms( $post->ID, $tax );
+    $list = [];
+
+    if ( is_array( $terms ) ) {
+      foreach ( $terms as $term ) {
+        if ( $term instanceof WP_Term ) {
+          $list[] = array(
+            'slug' => (string) $term->slug,
+            'name' => (string) $term->name
+          );
+        }
+      }
+
+      usort(
+        $list,
+        function( $a, $b ) {
+          return strcmp( $a['slug'], $b['slug'] );
+        }
+      );
+    }
+
+    $taxonomies[ $tax ] = $list;
+  }
+
+  $downloads = [];
+
+  foreach ( $data['downloads'] as $row ) {
+    $url = fictioneer_resource_card_validate_url( $row['url'] ?? '' );
+
+    if ( $url === '' ) {
+      continue;
+    }
+
+    $downloads[] = array(
+      'label' => (string) ( $row['label'] ?? '' ),
+      'url' => $url,
+      'format' => (string) ( $row['format'] ?? '' ),
+      'size' => (string) ( $row['size'] ?? '' ),
+      'new_tab' => ! empty( $row['new_tab'] )
+    );
+  }
+
+  return array(
+    'sync_uid' => $uid,
+    'version_code' => $version,
+    'title' => (string) $post->post_title,
+    'excerpt' => (string) $post->post_excerpt,
+    'content' => (string) $post->post_content,
+    'meta' => array(
+      'author' => $data['author'],
+      'edition' => $data['edition'],
+      'isbn' => $data['isbn'],
+      'publisher' => $data['publisher'],
+      'pub_date' => $data['pub_date'],
+      'language' => $data['language'],
+      'length' => $data['length'],
+      'format' => $data['format'],
+      'file_size' => $data['file_size'],
+      'note' => $data['note']
+    ),
+    'downloads' => $downloads,
+    'taxonomies' => $taxonomies
+  );
+}
+
+/**
+ * Sanitize and allowlist an imported JSON item for `downloads`.
+ *
+ * @param array $raw     Raw decoded JSON item object.
+ * @param array $module  Module configuration.
+ *
+ * @return array Sanitized canonical item.
+ */
+
+function fictioneer_downloads_hub_sanitize_item( array $raw, array $module ) : array {
+  $title = isset( $raw['title'] ) && is_string( $raw['title'] ) ? sanitize_text_field( $raw['title'] ) : '';
+  $excerpt = isset( $raw['excerpt'] ) && is_string( $raw['excerpt'] ) ? sanitize_textarea_field( $raw['excerpt'] ) : '';
+  $content = isset( $raw['content'] ) && is_string( $raw['content'] ) ? wp_kses_post( $raw['content'] ) : '';
+
+  $sync_uid = fictioneer_hub_sync_sanitize_uid( $raw['sync_uid'] ?? '' );
+  $version_code = fictioneer_hub_sync_normalize_version( $raw['version_code'] ?? '' );
+
+  $raw_meta = is_array( $raw['meta'] ?? null ) ? $raw['meta'] : [];
+  $meta = [];
+
+  foreach ( ['author', 'edition', 'isbn', 'publisher', 'pub_date', 'language', 'length', 'format', 'file_size'] as $key ) {
+    $meta[ $key ] = isset( $raw_meta[ $key ] ) && is_string( $raw_meta[ $key ] )
+      ? sanitize_text_field( $raw_meta[ $key ] )
+      : '';
+  }
+
+  $meta['note'] = isset( $raw_meta['note'] ) && is_string( $raw_meta['note'] )
+    ? sanitize_textarea_field( $raw_meta['note'] )
+    : '';
+
+  $downloads = [];
+
+  if ( isset( $raw['downloads'] ) && is_array( $raw['downloads'] ) ) {
+    foreach ( $raw['downloads'] as $dl_row ) {
+      if ( count( $downloads ) >= FICTIONEER_DOWNLOAD_MAX_LINKS ) {
+        break;
+      }
+
+      if ( ! is_array( $dl_row ) ) {
+        continue;
+      }
+
+      $url = fictioneer_resource_card_validate_url( $dl_row['url'] ?? '' );
+
+      if ( $url === '' ) {
+        continue;
+      }
+
+      $downloads[] = array(
+        'label' => isset( $dl_row['label'] ) && is_string( $dl_row['label'] ) ? sanitize_text_field( $dl_row['label'] ) : '',
+        'url' => $url,
+        'format' => isset( $dl_row['format'] ) && is_string( $dl_row['format'] ) ? sanitize_text_field( $dl_row['format'] ) : '',
+        'size' => isset( $dl_row['size'] ) && is_string( $dl_row['size'] ) ? sanitize_text_field( $dl_row['size'] ) : '',
+        'new_tab' => ! empty( $dl_row['new_tab'] )
+      );
+    }
+  }
+
+  $raw_tax = is_array( $raw['taxonomies'] ?? null ) ? $raw['taxonomies'] : [];
+  $taxonomies = [];
+
+  foreach ( ['category', 'post_tag', 'fcn_genre'] as $tax ) {
+    $list = [];
+
+    if ( isset( $raw_tax[ $tax ] ) && is_array( $raw_tax[ $tax ] ) ) {
+      $seen = [];
+
+      foreach ( $raw_tax[ $tax ] as $term_item ) {
+        if ( is_string( $term_item ) ) {
+          $name = sanitize_text_field( $term_item );
+          $slug = sanitize_title( $name );
+        } elseif ( is_array( $term_item ) ) {
+          $name = isset( $term_item['name'] ) && is_string( $term_item['name'] ) ? sanitize_text_field( $term_item['name'] ) : '';
+          $slug = isset( $term_item['slug'] ) && is_string( $term_item['slug'] ) ? sanitize_title( $term_item['slug'] ) : sanitize_title( $name );
+        } else {
+          continue;
+        }
+
+        if ( $slug === '' && $name === '' ) {
+          continue;
+        }
+
+        if ( $name === '' ) {
+          $name = $slug;
+        }
+
+        if ( $slug === '' ) {
+          $slug = sanitize_title( $name );
+        }
+
+        if ( isset( $seen[ $slug ] ) ) {
+          continue;
+        }
+
+        $seen[ $slug ] = true;
+        $list[] = array(
+          'slug' => $slug,
+          'name' => $name
+        );
+      }
+
+      usort(
+        $list,
+        function( $a, $b ) {
+          return strcmp( $a['slug'], $b['slug'] );
+        }
+      );
+    }
+
+    $taxonomies[ $tax ] = $list;
+  }
+
+  return array(
+    'sync_uid' => $sync_uid,
+    'version_code' => $version_code,
+    'title' => $title,
+    'excerpt' => $excerpt,
+    'content' => $content,
+    'meta' => $meta,
+    'downloads' => $downloads,
+    'taxonomies' => $taxonomies
+  );
+}
+
+/**
+ * Apply a verified preview row to create or update an `fcn_download` post.
+ *
+ * Cover images are never sideloaded from remote URLs.
+ *
+ * @param array  $row            Verified preview row.
+ * @param string $target_status  Status for newly created posts (`draft` or `publish`).
+ * @param array  $module         Module configuration.
+ *
+ * @return int|WP_Error Saved post ID or WP_Error.
+ */
+
+function fictioneer_downloads_hub_apply_item( array $row, $target_status, array $module ) {
+  $item = is_array( $row['item'] ?? null ) ? $row['item'] : [];
+  $row_status = (string) ( $row['status'] ?? 'invalid' );
+  $post_status = ( $target_status === 'publish' ) ? 'publish' : 'draft';
+
+  $sync_uid = fictioneer_hub_sync_sanitize_uid( $item['sync_uid'] ?? '' );
+
+  if ( $sync_uid === '' ) {
+    $sync_uid = fictioneer_hub_sync_generate_uid( 'dl' );
+  }
+
+  $version_code = fictioneer_hub_sync_normalize_version( $item['version_code'] ?? '' );
+
+  $postarr = array(
+    'post_type' => 'fcn_download',
+    'post_title' => (string) ( $item['title'] ?? '' ),
+    'post_excerpt' => (string) ( $item['excerpt'] ?? '' ),
+    'post_content' => (string) ( $item['content'] ?? '' )
+  );
+
+  if ( $row_status === 'update' ) {
+    $target_id = absint( $row['target_post_id'] ?? 0 );
+    $postarr['ID'] = $target_id;
+    $post_id = wp_update_post( wp_slash( $postarr ), true );
+  } else {
+    $postarr['post_status'] = $post_status;
+    $postarr['post_author'] = get_current_user_id() ?: 1;
+    $post_id = wp_insert_post( wp_slash( $postarr ), true );
+  }
+
+  if ( is_wp_error( $post_id ) || ! $post_id ) {
+    return is_wp_error( $post_id ) ? $post_id : new WP_Error( 'fcn_hub_save_failed', __( 'Could not save download item.', 'fictioneer' ) );
+  }
+
+  $meta = is_array( $item['meta'] ?? null ) ? $item['meta'] : [];
+  $download_data = array(
+    'sync_uid' => $sync_uid,
+    'version_code' => $version_code,
+    'author' => (string) ( $meta['author'] ?? '' ),
+    'edition' => (string) ( $meta['edition'] ?? '' ),
+    'isbn' => (string) ( $meta['isbn'] ?? '' ),
+    'publisher' => (string) ( $meta['publisher'] ?? '' ),
+    'pub_date' => (string) ( $meta['pub_date'] ?? '' ),
+    'language' => (string) ( $meta['language'] ?? '' ),
+    'length' => (string) ( $meta['length'] ?? '' ),
+    'format' => (string) ( $meta['format'] ?? '' ),
+    'file_size' => (string) ( $meta['file_size'] ?? '' ),
+    'note' => (string) ( $meta['note'] ?? '' ),
+    'downloads' => is_array( $item['downloads'] ?? null ) ? $item['downloads'] : []
+  );
+
+  update_post_meta( $post_id, '_fcn_sync_uid', $sync_uid );
+  update_post_meta( $post_id, '_fcn_version_code', $version_code );
+  update_post_meta( $post_id, 'fictioneer_download_data', $download_data );
+
+  // Map allowlisted taxonomies safely via term_exists()
+  $taxonomies = is_array( $item['taxonomies'] ?? null ) ? $item['taxonomies'] : [];
+
+  foreach ( ['category', 'post_tag', 'fcn_genre'] as $tax ) {
+    if ( ! taxonomy_exists( $tax ) || ! isset( $taxonomies[ $tax ] ) || ! is_array( $taxonomies[ $tax ] ) ) {
+      continue;
+    }
+
+    $term_ids = [];
+
+    foreach ( $taxonomies[ $tax ] as $term_data ) {
+      if ( ! is_array( $term_data ) ) {
+        continue;
+      }
+
+      $slug = sanitize_title( (string) ( $term_data['slug'] ?? '' ) );
+      $name = sanitize_text_field( (string) ( $term_data['name'] ?? '' ) );
+
+      if ( $slug === '' && $name === '' ) {
+        continue;
+      }
+
+      $existing = $slug !== '' ? term_exists( $slug, $tax ) : null;
+
+      if ( ! $existing && $name !== '' ) {
+        $existing = term_exists( $name, $tax );
+      }
+
+      if ( is_array( $existing ) && isset( $existing['term_id'] ) ) {
+        $term_ids[] = (int) $existing['term_id'];
+      } elseif ( is_numeric( $existing ) ) {
+        $term_ids[] = (int) $existing;
+      } elseif ( $name !== '' ) {
+        $inserted = wp_insert_term( $name, $tax, $slug !== '' ? array( 'slug' => $slug ) : [] );
+
+        if ( ! is_wp_error( $inserted ) && isset( $inserted['term_id'] ) ) {
+          $term_ids[] = (int) $inserted['term_id'];
+        }
+      }
+    }
+
+    wp_set_object_terms( $post_id, array_values( array_unique( $term_ids ) ), $tax, false );
+  }
+
+  return $post_id;
+}
+
+/**
+ * Register the `downloads` module with the shared Hub Sync engine.
+ */
+
+function fictioneer_downloads_hub_register() {
+  fictioneer_hub_sync_register_module(
+    'downloads',
+    array(
+      'post_type' => 'fcn_download',
+      'menu_parent' => 'edit.php?post_type=fcn_download',
+      'label' => __( 'Downloads', 'fictioneer' ),
+      'meta_key' => 'fictioneer_download_data',
+      'uid_meta' => '_fcn_sync_uid',
+      'version_meta' => '_fcn_version_code',
+      'uid_prefix' => 'dl',
+      'taxonomies' => ['category', 'post_tag', 'fcn_genre'],
+      'sanitize_callback' => 'fictioneer_downloads_hub_sanitize_item',
+      'export_callback' => 'fictioneer_downloads_hub_export_item',
+      'apply_callback' => 'fictioneer_downloads_hub_apply_item',
+      'hash_callback' => 'fictioneer_hub_sync_compute_hash'
+    )
+  );
+}
+add_action( 'init', 'fictioneer_downloads_hub_register', 10 );
