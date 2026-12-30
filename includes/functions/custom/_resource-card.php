@@ -177,7 +177,7 @@ function fictioneer_resource_card_get_story_ebook_download( $post_id ) {
 
   $attachment_id = absint( get_post_meta( $post_id, 'fictioneer_story_ebook_upload_one', true ) );
 
-  if ( $attachment_id < 1 ) {
+  if ( $attachment_id < 1 || get_post_type( $attachment_id ) !== 'attachment' ) {
     return null;
   }
 

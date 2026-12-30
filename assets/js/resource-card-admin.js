@@ -99,7 +99,15 @@
       });
 
       frame.on('select', function () {
-        const attachment = frame.state().get('selection').first().toJSON();
+        const state = frame.state();
+        const selection = state ? state.get('selection') : null;
+        const selected = selection ? selection.first() : null;
+
+        if (!selected || typeof selected.toJSON !== 'function') {
+          return;
+        }
+
+        const attachment = selected.toJSON();
         const urlInput = row.querySelector('[data-fcn-rc-field="url"]');
         const labelInput = row.querySelector('[data-fcn-rc-field="label"]');
         const formatInput = row.querySelector('[data-fcn-rc-field="format"]');
