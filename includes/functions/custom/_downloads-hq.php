@@ -783,20 +783,22 @@ function fictioneer_save_download_metabox( $post_id ) {
   }
 
   // Always mirror indexed sync keys
-  update_post_meta( $post_id, '_fcn_sync_uid', $sync_uid );
-  update_post_meta( $post_id, '_fcn_version_code', $version_code );
+  update_post_meta( $post_id, '_fcn_sync_uid', wp_slash( $sync_uid ) );
+  update_post_meta( $post_id, '_fcn_version_code', wp_slash( $version_code ) );
 
   if ( ! $has_content ) {
     update_post_meta(
       $post_id,
       'fictioneer_download_data',
-      array(
-        'sync_uid' => $sync_uid,
-        'version_code' => $version_code
+      wp_slash(
+        array(
+          'sync_uid' => $sync_uid,
+          'version_code' => $version_code
+        )
       )
     );
   } else {
-    update_post_meta( $post_id, 'fictioneer_download_data', $data );
+    update_post_meta( $post_id, 'fictioneer_download_data', wp_slash( $data ) );
   }
 
   // Warn (never overwrite) if another non-trashed download shares this ID + Version
@@ -1605,9 +1607,9 @@ function fictioneer_downloads_hub_apply_item( array $row, $target_status, array 
     'downloads' => is_array( $item['downloads'] ?? null ) ? $item['downloads'] : []
   );
 
-  update_post_meta( $post_id, '_fcn_sync_uid', $sync_uid );
-  update_post_meta( $post_id, '_fcn_version_code', $version_code );
-  update_post_meta( $post_id, 'fictioneer_download_data', $download_data );
+  update_post_meta( $post_id, '_fcn_sync_uid', wp_slash( $sync_uid ) );
+  update_post_meta( $post_id, '_fcn_version_code', wp_slash( $version_code ) );
+  update_post_meta( $post_id, 'fictioneer_download_data', wp_slash( $download_data ) );
 
   // Map allowlisted taxonomies safely via term_exists()
   $taxonomies = is_array( $item['taxonomies'] ?? null ) ? $item['taxonomies'] : [];
