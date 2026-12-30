@@ -706,7 +706,7 @@ function fictioneer_downloads_hq_register_styles() {
     fictioneer_downloads_hq_asset_version( 'assets/css/downloads-hq.css' )
   );
 
-  if ( is_singular( 'fcn_download' ) ) {
+  if ( is_singular( 'fcn_download' ) || is_page_template( 'downloads.php' ) ) {
     $post_id = get_queried_object_id();
 
     if ( $post_id > 0 && ! post_password_required( $post_id ) ) {
@@ -964,3 +964,186 @@ function fictioneer_downloads_hq_auto_append( $content ) : string {
   return $content . "\n" . $card_html;
 }
 add_filter( 'the_content', 'fictioneer_downloads_hq_auto_append', 20 );
+
+// =============================================================================
+// DOWNLOADS PAGE LISTING GRID
+// =============================================================================
+
+/**
+ * Output the paginated card grid for published `fcn_download` items.
+ *
+ * @see downloads.php
+ *
+ * @param array $args  Optional hook arguments (`downloads` WP_Query, `current_page`).
+ */
+
+function fictioneer_downloads_list( $args = [] ) {
+  $args = is_array( $args ) ? $args : [];
+  $current_page = isset( $args['current_page'] )
+    ? max( 1, absint( $args['current_page'] ) )
+    : max( 1, absint( get_query_var( 'paged' ) ), absint( get_query_var( 'page' ) ) );
+
+  if ( isset( $args['downloads'] ) && $args['downloads'] instanceof WP_Query ) {
+    $downloads_query = $args['downloads'];
+  } else {
+    $downloads_query = new WP_Query(
+      array(
+        'fictioneer_query_name' => 'downloads_list',
+        'post_type' => 'fcn_download',
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+        'paged' => $current_page,
+        'posts_per_page' => absint( get_option( 'posts_per_page', 8 ) ) ?: 8
+      )
+    );
+  }
+
+  wp_enqueue_style( 'fictioneer-downloads-hq' );
+  ?>
+  <section class="downloads__list spacing-top container-inline-size">
+    <ul id="list-of-downloads" class="scroll-margin-top card-list">
+      <?php if ( $downloads_query->have_posts() ) : ?>
+        <?php while ( $downloads_query->have_posts() ) : $downloads_query->the_post(); ?>
+          <?php
+            $item_id = get_the_ID();
+            $item_url = (string) get_permalink( $item_id );
+            $item_title = trim( (string) get_the_title( $item_id ) );
+            $display_title = $item_title !== '' ? $item_title : __( 'Untitled Download', 'fictioneer' );
+            $is_item_protected = post_password_required( $item_id );
+          ?>
+          <li id="download-item-<?php echo esc_attr( (string) $item_id ); ?>" class="fcn-download-grid-item">
+            <?php if ( $is_item_protected ) : ?>
+              <article class="fcn-download-grid-card fcn-download-grid-card--protected">
+                <div class="fcn-download-grid-card__body">
+                  <div class="fcn-download-grid-card__main">
+                    <h3 class="fcn-download-grid-card__title">
+                      <a href="<?php echo esc_url( $item_url ); ?>"><?php echo esc_html( $display_title ); ?></a>
+                    </h3>
+                    <p class="fcn-download-grid-card__protected"><?php esc_html_e( 'Password protected', 'fictioneer' ); ?></p>
+                  </div>
+                </div>
+              </article>
+            <?php else : ?>
+              <?php
+                $data = fictioneer_downloads_hq_get_data( $item_id );
+                $has_cover = has_post_thumbnail( $item_id );
+                $card_classes = $has_cover
+                  ? 'fcn-download-grid-card fcn-download-grid-card--has-cover'
+                  : 'fcn-download-grid-card';
+
+                $brief_meta = array_filter( [ $data['author'], $data['format'], $data['file_size'] ], 'strlen' );
+
+                $summary_source = has_excerpt( $item_id ) ? (string) get_the_excerpt( $item_id ) : $data['note'];
+                $summary = $summary_source !== ''
+                  ? wp_trim_words( wp_strip_all_tags( $summary_source ), 28, '…' )
+                  : '';
+
+                $first_download = null;
+
+                foreach ( $data['downloads'] as $row ) {
+                  $valid_url = fictioneer_resource_card_validate_url( $row['url'] ?? '' );
+
+                  if ( $valid_url === '' ) {
+                    continue;
+                  }
+
+                  $dl_format = trim( (string) ( $row['format'] ?? '' ) );
+                  $dl_size = trim( (string) ( $row['size'] ?? '' ) );
+                  $dl_label = trim( (string) ( $row['label'] ?? '' ) );
+
+                  if ( $dl_label === '' ) {
+                    $dl_label = $dl_format !== ''
+                      ? sprintf( __( 'Download %s', 'fictioneer' ), $dl_format )
+                      : __( 'Download', 'fictioneer' );
+                  }
+
+                  $dl_details = [];
+
+                  if ( $dl_format !== '' && strcasecmp( $dl_label, $dl_format ) !== 0 ) {
+                    $dl_details[] = $dl_format;
+                  }
+
+                  if ( $dl_size !== '' ) {
+                    $dl_details[] = $dl_size;
+                  }
+
+                  $first_download = array(
+                    'label' => $dl_label,
+                    'url' => $valid_url,
+                    'details' => implode( ' · ', $dl_details ),
+                    'new_tab' => ! empty( $row['new_tab'] )
+                  );
+
+                  break;
+                }
+              ?>
+              <article class="<?php echo esc_attr( $card_classes ); ?>">
+                <div class="fcn-download-grid-card__body">
+                  <?php if ( $has_cover ) : ?>
+                    <div class="fcn-download-grid-card__cover">
+                      <a href="<?php echo esc_url( $item_url ); ?>">
+                        <?php echo get_the_post_thumbnail( $item_id, 'medium', array( 'class' => 'fcn-download-grid-card__cover-img', 'loading' => 'lazy' ) ); ?>
+                      </a>
+                    </div>
+                  <?php endif; ?>
+
+                  <div class="fcn-download-grid-card__main">
+                    <h3 class="fcn-download-grid-card__title">
+                      <a href="<?php echo esc_url( $item_url ); ?>"><?php echo esc_html( $display_title ); ?></a>
+                    </h3>
+
+                    <?php if ( ! empty( $brief_meta ) ) : ?>
+                      <p class="fcn-download-grid-card__meta"><?php echo esc_html( implode( ' · ', $brief_meta ) ); ?></p>
+                    <?php endif; ?>
+
+                    <?php if ( $summary !== '' ) : ?>
+                      <p class="fcn-download-grid-card__excerpt"><?php echo esc_html( $summary ); ?></p>
+                    <?php endif; ?>
+                  </div>
+                </div>
+
+                <?php if ( $first_download !== null ) : ?>
+                  <div class="fcn-download-grid-card__footer">
+                    <a
+                      class="fcn-download-grid-card__button"
+                      href="<?php echo esc_url( $first_download['url'] ); ?>"
+                      <?php if ( $first_download['new_tab'] ) : ?>
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      <?php endif; ?>
+                    >
+                      <span class="fcn-download-grid-card__button-label"><?php echo esc_html( $first_download['label'] ); ?></span>
+                      <?php if ( $first_download['details'] !== '' ) : ?>
+                        <span class="fcn-download-grid-card__button-meta"><?php echo esc_html( $first_download['details'] ); ?></span>
+                      <?php endif; ?>
+                    </a>
+                  </div>
+                <?php endif; ?>
+              </article>
+            <?php endif; ?>
+          </li>
+        <?php endwhile; ?>
+      <?php else : ?>
+        <li class="no-results">
+          <span><?php esc_html_e( 'No downloads found.', 'fictioneer' ); ?></span>
+        </li>
+      <?php endif; wp_reset_postdata(); ?>
+
+      <?php if ( $downloads_query->max_num_pages > 1 ) : ?>
+        <?php
+          $pag_args = array(
+            'current' => $current_page,
+            'total' => $downloads_query->max_num_pages,
+            'prev_text' => fcntr( 'previous' ),
+            'next_text' => fcntr( 'next' ),
+            'add_fragment' => '#list-of-downloads'
+          );
+        ?>
+        <li class="pagination"><?php echo fictioneer_paginate_links( $pag_args ); ?></li>
+      <?php endif; ?>
+    </ul>
+  </section>
+  <?php
+}
+add_action( 'fictioneer_downloads_after_content', 'fictioneer_downloads_list', 30 );
