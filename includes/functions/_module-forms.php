@@ -14,6 +14,9 @@ function fictioneer_ajax_submit_contact_form() {
   // Nonce (die on failure)
   check_ajax_referer( 'fictioneer_nonce', 'nonce' );
 
+  // Rate limit
+  \Fictioneer\Utils_Admin::check_rate_limit( 'fictioneer_ajax_submit_contact_form', 5 );
+
   // Emergency stop
   if ( get_option( 'fictioneer_disable_contact_forms' ) ) {
     wp_send_json_error( array( 'failure' => _x( 'Contact forms have been disabled.', 'Contact form.', 'fictioneer' ) ) );
@@ -70,17 +73,17 @@ function fictioneer_ajax_submit_contact_form() {
   $strings[] = $name;
 
   // Email body...
-  $html = '<p><strong>' . sprintf( _x( 'Form submission: %s', 'Contact form.', 'fictioneer' ), $title ) . '</strong></p>';
+  $html = '<p><strong>' . sprintf( _x( 'Form submission: %s', 'Contact form.', 'fictioneer' ), esc_html( $title ) ) . '</strong></p>';
   $html .= '<fieldset>' . $message . '</fieldset>';
 
   // ... email field
   if ( ! empty( $email ) ) {
-    $html .= '<p>' . sprintf( _x( '<strong>Email Address:</strong> %s', 'Contact form.', 'fictioneer' ), $email ) . '</p>';
+    $html .= '<p>' . sprintf( _x( '<strong>Email Address:</strong> %s', 'Contact form.', 'fictioneer' ), esc_html( $email ) ) . '</p>';
   }
 
   // ... name field
   if ( ! empty( $name ) ) {
-    $html .= '<p>' . sprintf( _x( '<strong>Name:</strong> %s', 'Contact form.', 'fictioneer' ), $name ) . '</p>';
+    $html .= '<p>' . sprintf( _x( '<strong>Name:</strong> %s', 'Contact form.', 'fictioneer' ), esc_html( $name ) ) . '</p>';
   }
 
   // ... text fields
@@ -107,8 +110,8 @@ function fictioneer_ajax_submit_contact_form() {
       // Add to email body
       $html .= '<p>' . sprintf(
         '<strong>%1$s:</strong> %2$s',
-        $field_label,
-        $field_value
+        esc_html( $field_label ),
+        esc_html( $field_value )
       ) . '</p>';
     }
   }
@@ -133,7 +136,7 @@ function fictioneer_ajax_submit_contact_form() {
     // Build field
     $html .= '<p>' . sprintf(
       '<strong>%1$s:</strong> %2$s',
-      $field_label,
+      esc_html( $field_label ),
       $field_value ? __( 'True', 'fictioneer' ) : __( 'False', 'fictioneer' )
     ) . '</p>';
   }
@@ -147,14 +150,14 @@ function fictioneer_ajax_submit_contact_form() {
     $html .= '<p>' . sprintf(
       '<strong>%1$s:</strong> %2$s',
       __( 'IP Address', 'fictioneer' ),
-      $_SERVER['REMOTE_ADDR'] ?? ''
+      esc_html( $_SERVER['REMOTE_ADDR'] ?? '' )
     ) . '</p>';
 
     // User agent (unreliable)
     $html .= '<p>' . sprintf(
       '<strong>%1$s:</strong> %2$s',
       __( 'User Agent', 'fictioneer' ),
-      $_SERVER['HTTP_USER_AGENT'] ?? ''
+      esc_html( $_SERVER['HTTP_USER_AGENT'] ?? '' )
     ) . '</p>';
   }
 
@@ -165,7 +168,7 @@ function fictioneer_ajax_submit_contact_form() {
     $html .= '<p>' . sprintf(
       '<strong>%1$s:</strong> %2$s',
       __( 'User', 'fictioneer' ),
-      sprintf( '%1$s (%2$s)', $user_info->user_login, $user->ID )
+      sprintf( '%1$s (%2$s)', esc_html( $user_info->user_login ), (int) $user->ID )
     ) . '</p>';
   }
 

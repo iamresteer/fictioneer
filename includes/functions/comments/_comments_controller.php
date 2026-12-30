@@ -526,7 +526,15 @@ if ( ! function_exists( 'fictioneer_unsubscribe_from_comment' ) ) {
     }
 
     // Unsubscribe if code matches
-    if ( $code == get_comment_meta( $comment->comment_ID, 'fictioneer_notifications_reset', true ) ) {
+    $stored_code = get_comment_meta( $comment->comment_ID, 'fictioneer_notifications_reset', true );
+
+    if (
+      is_string( $stored_code ) &&
+      $stored_code !== '' &&
+      is_string( $code ) &&
+      $code !== '' &&
+      hash_equals( $stored_code, $code )
+    ) {
       // Remove meta
       Utils_Admin::update_comment_meta( $comment->comment_ID, 'fictioneer_send_notifications', false );
       Utils_Admin::update_comment_meta( $comment->comment_ID, 'fictioneer_notifications_reset', false );
@@ -539,8 +547,8 @@ if ( ! function_exists( 'fictioneer_unsubscribe_from_comment' ) ) {
       printf(
         __( 'Successfully unsubscribed from comment #%1$s in <a href="%2$s">%3$s</a>!', 'fictioneer' ),
         $comment->comment_ID,
-        $permalink,
-        $title
+        esc_url( $permalink ),
+        esc_html( $title )
       );
     } else {
       // Generic error output

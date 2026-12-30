@@ -1378,7 +1378,7 @@ function fictioneer_tools_append_chapters() {
   $story_id = absint( $_REQUEST['story_id'] ?? 0 );
   $story_post = get_post( $story_id );
   $action = $_REQUEST['preview'] ?? 0 ? 'preview' : 'perform';
-  $back_link = '<a href="' . fictioneer_get_clean_referer() . '">' . __( '← Back to tools', 'fictioneer' ) . '</a>';
+  $back_link = '<a href="' . esc_url( fictioneer_get_clean_referer() ) . '">' . __( '← Back to tools', 'fictioneer' ) . '</a>';
 
   // Abort if...
   if ( empty( $story_id ) || ! $story_post || get_post_type( $story_id ) !== 'fcn_story' ) {
@@ -1609,32 +1609,118 @@ add_action( 'admin_post_fictioneer_connection_delete_patreon_tiers', 'fictioneer
 // =============================================================================
 
 /**
+ * Validates a theme mu-plugin filename against the strict allowlist.
+ *
+ * @since 5.35.4
+ *
+ * @param mixed $plugin  Requested plugin filename.
+ *
+ * @return string|false Normalized filename or false if invalid.
+ */
+
+function fictioneer_validate_mu_plugin_filename( $plugin ) {
+  if ( ! is_string( $plugin ) || $plugin === '' ) {
+    return false;
+  }
+
+  if (
+    strpos( $plugin, "\0" ) !== false ||
+    strpos( $plugin, '/' ) !== false ||
+    strpos( $plugin, '\\' ) !== false
+  ) {
+    return false;
+  }
+
+  $filename = basename( $plugin );
+
+  if ( $filename !== $plugin || substr( $filename, -4 ) !== '.php' ) {
+    return false;
+  }
+
+  if ( ! function_exists( 'get_mu_plugins' ) ) {
+    require_once ABSPATH . 'wp-admin/includes/plugin.php';
+  }
+
+  $allowed = [];
+
+  if ( function_exists( 'fictioneer_get_mu_plugin_data' ) ) {
+    foreach ( fictioneer_get_mu_plugin_data() as $plugin_data ) {
+      if ( ! empty( $plugin_data['filename'] ) ) {
+        $allowed[] = basename( (string) $plugin_data['filename'] );
+      }
+    }
+  }
+
+  if ( ! in_array( $filename, $allowed, true ) ) {
+    return false;
+  }
+
+  return $filename;
+}
+
+/**
  * Copies mu-plugin from theme to wp-content/mu-plugins
  *
  * @since 5.20.2
  *
  * @param string $plugin  File name of the plugin to copy.
  *
- * @return string True on success or false on failure.
+ * @return bool True on success or false on failure.
  */
 
 function fictioneer_copy_mu_plugin( $plugin ) {
+  // Validate filename
+  $plugin = fictioneer_validate_mu_plugin_filename( $plugin );
+
+  if ( ! $plugin ) {
+    return false;
+  }
+
   // Make sure directory exists
   fictioneer_initialize_mu_plugins();
 
   // Setup
-  $source = get_template_directory() . '/mu-plugins/';
-  $source_path = $source . $plugin;
-  $destination_path = WPMU_PLUGIN_DIR . "/$plugin";
+  $source_dir = realpath( get_template_directory() . '/mu-plugins' );
+  $mu_dir = realpath( WPMU_PLUGIN_DIR );
 
-  // Source?
-  if ( ! is_dir( $source ) ) {
+  // Directories?
+  if ( ! $source_dir || ! is_dir( $source_dir ) || ! $mu_dir || ! is_dir( $mu_dir ) ) {
     return false;
   }
 
-  // File?
-  if ( ! $plugin || ! file_exists( $source_path ) ) {
+  // Source file must resolve inside theme mu-plugins and not be a symlink
+  $raw_source_path = $source_dir . DIRECTORY_SEPARATOR . $plugin;
+  $source_path = realpath( $raw_source_path );
+
+  if (
+    ! $source_path ||
+    is_link( $raw_source_path ) ||
+    ! is_file( $source_path ) ||
+    strpos( $source_path, $source_dir . DIRECTORY_SEPARATOR ) !== 0
+  ) {
     return false;
+  }
+
+  // Destination must reside inside WPMU_PLUGIN_DIR and not be a symlink
+  $destination_path = $mu_dir . DIRECTORY_SEPARATOR . $plugin;
+  $destination_parent = realpath( dirname( $destination_path ) );
+
+  if ( ! $destination_parent || $destination_parent !== $mu_dir || is_link( $destination_path ) ) {
+    return false;
+  }
+
+  if ( file_exists( $destination_path ) ) {
+    $real_destination = realpath( $destination_path );
+
+    if (
+      ! $real_destination ||
+      ! is_file( $real_destination ) ||
+      strpos( $real_destination, $mu_dir . DIRECTORY_SEPARATOR ) !== 0
+    ) {
+      return false;
+    }
+
+    $destination_path = $real_destination;
   }
 
   // Copy file
@@ -1656,16 +1742,37 @@ function fictioneer_enable_mu_plugin() {
 
   // Setup
   $source = get_template_directory() . '/mu-plugins/';
-  $plugin = sanitize_text_field( $_GET['mu_plugin'] ?? 0 );
-  $source_path = $source . $plugin;
+  $plugin = fictioneer_validate_mu_plugin_filename( wp_unslash( $_GET['mu_plugin'] ?? '' ) );
 
   // Source?
   if ( ! is_dir( $source ) ) {
     wp_die( 'The mu-plugins subdirectory is missing in the theme directory.' );
   }
 
+  // Invalid filename?
+  if ( ! $plugin ) {
+    wp_safe_redirect(
+      add_query_arg(
+        array( 'failure' => 'fictioneer-mu-plugin-copy-failure' ),
+        admin_url( 'admin.php?page=fictioneer_plugins' )
+      )
+    );
+
+    exit;
+  }
+
   // File?
-  if ( ! $plugin || ! file_exists( $source_path ) ) {
+  $source_dir = realpath( $source );
+  $raw_source_path = $source_dir ? $source_dir . DIRECTORY_SEPARATOR . $plugin : '';
+  $source_path = $raw_source_path ? realpath( $raw_source_path ) : false;
+
+  if (
+    ! $source_dir ||
+    ! $source_path ||
+    is_link( $raw_source_path ) ||
+    ! is_file( $source_path ) ||
+    strpos( $source_path, $source_dir . DIRECTORY_SEPARATOR ) !== 0
+  ) {
     wp_die( 'File not found.' );
   }
 
@@ -1705,11 +1812,32 @@ function fictioneer_disable_mu_plugin() {
   fictioneer_initialize_mu_plugins();
 
   // Setup
-  $plugin = sanitize_text_field( $_GET['mu_plugin'] ?? 0 );
-  $plugin_path = WPMU_PLUGIN_DIR . "/$plugin";
+  $plugin = fictioneer_validate_mu_plugin_filename( wp_unslash( $_GET['mu_plugin'] ?? '' ) );
 
-  // File?
-  if ( ! $plugin || ! file_exists( $plugin_path ) ) {
+  // Invalid filename?
+  if ( ! $plugin ) {
+    wp_safe_redirect(
+      add_query_arg(
+        array( 'failure' => 'fictioneer-mu-plugin-delete-failure' ),
+        admin_url( 'admin.php?page=fictioneer_plugins' )
+      )
+    );
+
+    exit;
+  }
+
+  $mu_dir = realpath( WPMU_PLUGIN_DIR );
+  $raw_plugin_path = $mu_dir ? $mu_dir . DIRECTORY_SEPARATOR . $plugin : '';
+  $plugin_path = $raw_plugin_path ? realpath( $raw_plugin_path ) : false;
+
+  // File must be a regular file resolving inside WPMU_PLUGIN_DIR (not a symlink)
+  if (
+    ! $mu_dir ||
+    ! $plugin_path ||
+    is_link( $raw_plugin_path ) ||
+    ! is_file( $plugin_path ) ||
+    strpos( $plugin_path, $mu_dir . DIRECTORY_SEPARATOR ) !== 0
+  ) {
     wp_die( 'File not found.' );
   }
 

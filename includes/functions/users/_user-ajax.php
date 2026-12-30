@@ -386,6 +386,9 @@ function fictioneer_ajax_save_bookmarks() {
     wp_send_json_error( null, 403 );
   }
 
+  // Rate limit
+  Utils_Admin::check_rate_limit( 'fictioneer_ajax_save_bookmarks', 30 );
+
   // Setup and validations
   $user = \Fictioneer\Utils_Admin::get_validated_ajax_user();
 
@@ -402,20 +405,65 @@ function fictioneer_ajax_save_bookmarks() {
 
   if ( $bookmarks && Utils::json_validate( wp_unslash( $bookmarks ) ) ) {
     // Inspect
-    $decoded = json_decode( wp_unslash( $bookmarks ), true );
+    $decoded = json_decode( wp_unslash( $bookmarks ) );
 
-    if ( ! $decoded || ! isset( $decoded['data'] ) ) {
+    if ( ! is_object( $decoded ) || ! isset( $decoded->data ) || ! is_object( $decoded->data ) ) {
       wp_send_json_error( array( 'error' => 'Invalid JSON.' ) );
+    }
+
+    // Validate bookmark URL fields (allow empty optional strings; reject non-http/https and //)
+    $url_fields = ['link', 'thumb', 'image'];
+
+    foreach ( $decoded->data as $bookmark ) {
+      if ( ! is_object( $bookmark ) ) {
+        wp_send_json_error( array( 'error' => 'Invalid JSON.' ) );
+      }
+
+      foreach ( $url_fields as $field ) {
+        if ( ! property_exists( $bookmark, $field ) ) {
+          continue;
+        }
+
+        if ( ! is_string( $bookmark->$field ) ) {
+          wp_send_json_error( array( 'error' => 'Invalid bookmark URL.' ) );
+        }
+
+        $raw_url = trim( $bookmark->$field );
+
+        if ( $raw_url === '' ) {
+          $bookmark->$field = '';
+          continue;
+        }
+
+        if ( strpos( $raw_url, '//' ) === 0 ) {
+          wp_send_json_error( array( 'error' => 'Invalid bookmark URL.' ) );
+        }
+
+        $sanitized_url = esc_url_raw( $raw_url, ['http', 'https'] );
+        $scheme = $sanitized_url ? strtolower( (string) wp_parse_url( $sanitized_url, PHP_URL_SCHEME ) ) : '';
+
+        if ( ! $sanitized_url || ( $scheme !== 'http' && $scheme !== 'https' ) ) {
+          wp_send_json_error( array( 'error' => 'Invalid bookmark URL.' ) );
+        }
+
+        $bookmark->$field = $sanitized_url;
+      }
+    }
+
+    $clean_bookmarks = wp_json_encode( $decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+
+    if ( ! is_string( $clean_bookmarks ) || $clean_bookmarks === '' ) {
+      wp_send_json_error( array( 'error' => 'Bookmarks could not be updated.' ) );
     }
 
     // Update and response (uses wp_slash/wp_unslash internally)
     $old_bookmarks = get_user_meta( $user->ID, 'fictioneer_bookmarks', true );
 
-    if ( wp_unslash( $bookmarks ) === $old_bookmarks ) {
+    if ( $clean_bookmarks === $old_bookmarks ) {
       wp_send_json_success(); // Nothing to update
     }
 
-    if ( update_user_meta( $user->ID, 'fictioneer_bookmarks', $bookmarks ) ) {
+    if ( update_user_meta( $user->ID, 'fictioneer_bookmarks', wp_slash( $clean_bookmarks ) ) ) {
       wp_send_json_success();
     } else {
       wp_send_json_error( array( 'error' => 'Bookmarks could not be updated.' ) );

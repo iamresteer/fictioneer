@@ -943,8 +943,9 @@ final class Utils {
       return $cache[ $user_id ] = '';
     }
 
-    $data = md5( 'fictioneer|' . $user_id . '|' . $user->user_registered );
-    $fingerprint = substr( hash_hmac( 'sha256', $data, '' ), 0, 32 );
+    $key = ( defined( 'AUTH_KEY' ) ? AUTH_KEY : '' ) . ( defined( 'AUTH_SALT' ) ? AUTH_SALT : '' );
+    $data = md5( 'fictioneer|' . (int) $user_id . '|' . $user->user_registered );
+    $fingerprint = substr( hash_hmac( 'sha256', $data, $key ), 0, 32 );
 
     $cache[ $user_id ] = $fingerprint;
 

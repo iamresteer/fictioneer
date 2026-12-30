@@ -154,7 +154,22 @@ function fictioneer_comment_meta_box( $comment ) {
           <summary><strong><?php _e( 'User Reports:', 'fictioneer' ); ?></strong> <?php echo count( $user_reports ); ?></summary>
           <div style="margin-top: 6px;"><?php
             if ( $user_reports ) {
-              echo implode( ', ', $user_reports );
+              $sanitized_reports = [];
+
+              foreach ( $user_reports as $report ) {
+                if ( is_string( $report ) ) {
+                  $sanitized_reports[] = wp_kses(
+                    $report,
+                    array(
+                      'a' => array(
+                        'href' => array()
+                      )
+                    )
+                  );
+                }
+              }
+
+              echo implode( ', ', $sanitized_reports );
             }
           ?></div>
         </details>
@@ -183,7 +198,7 @@ function fictioneer_comment_meta_box( $comment ) {
               );
             ?></summary>
             <div style="margin: 6px 0 0 12px;">
-              <textarea style="resize: vertical; width: 100%; min-height: 104px;" disabled><?php echo $edit['previous_content']; ?></textarea>
+              <textarea style="resize: vertical; width: 100%; min-height: 104px;" disabled><?php echo esc_textarea( $edit['previous_content'] ); ?></textarea>
             </div>
           </details>
         <?php endforeach; ?>
@@ -577,6 +592,9 @@ function fictioneer_ajax_report_comment() {
     wp_send_json_error( null, 403 );
   }
 
+  // Rate limit
+  \Fictioneer\Utils_Admin::check_rate_limit( 'fictioneer_ajax_report_comment', 15 );
+
   // Setup and validations
   $user = \Fictioneer\Utils_Admin::get_validated_ajax_user();
 
@@ -623,7 +641,7 @@ function fictioneer_ajax_report_comment() {
     unset( $reports[ $user->ID ] );
   } else {
     $user_data = get_userdata( $user->ID );
-    $reports[ $user->ID ] = '<a href="' . get_edit_profile_url( $user->ID ) . '">' . $user_data->display_name . '</a>';
+    $reports[ $user->ID ] = '<a href="' . esc_url( get_edit_profile_url( $user->ID ) ) . '">' . esc_html( $user_data->display_name ) . '</a>';
   }
 
   // Update comment meta

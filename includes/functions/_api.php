@@ -19,6 +19,10 @@ if ( ! function_exists( 'fictioneer_api_get_story_node' ) ) {
 
   function fictioneer_api_get_story_node( $story_id, $args = [] ) {
     // Validation
+    if ( get_post_status( $story_id ) !== 'publish' ) {
+      return false;
+    }
+
     $data = \Fictioneer\Story::get_data( $story_id, false ); // Does not refresh comment count!
 
     // Abort if...
@@ -92,17 +96,19 @@ if ( ! function_exists( 'fictioneer_api_get_story_node' ) ) {
     }
 
     // Content
-    $content = '';
+    $description = get_post_meta( $story_id, 'fictioneer_story_short_description', true );
 
-    if ( $data['status'] === 'Oneshot' && empty( $data['chapter_ids'] ) ) {
-      $content = get_the_excerpt( $story_id ); // Story likely misused as chapter
-    } else {
-      $content = get_the_content( null, false, $story_id );
-      $content = apply_filters( 'the_content', $content );
+    if ( ! post_password_required( $story_id ) ) {
+      if ( $data['status'] === 'Oneshot' && empty( $data['chapter_ids'] ) ) {
+        $content = get_the_excerpt( $story_id ); // Story likely misused as chapter
+      } else {
+        $content = get_the_content( null, false, $story_id );
+        $content = apply_filters( 'the_content', $content );
+      }
+
+      $node['content'] = $content;
     }
 
-    $description = get_post_meta( $story_id, 'fictioneer_story_short_description', true );
-    $node['content'] = $content;
     $node['description'] = strip_shortcodes( $description );
 
     // Meta
@@ -376,6 +382,17 @@ if ( ! function_exists( 'fictioneer_api_request_story' ) ) {
   function fictioneer_api_request_story( WP_REST_Request $request ) {
     // Setup
     $story_id = absint( $request['id'] );
+
+    // Reject non-published stories
+    if ( get_post_status( $story_id ) !== 'publish' ) {
+      return rest_ensure_response(
+        new WP_Error(
+          'invalid_story_id',
+          'No valid story was found matching the ID.',
+          array( 'status' => 404 )
+        )
+      );
+    }
 
     // Graph from story node
     $graph = fictioneer_api_get_story_node( $story_id, array( 'list_chapters' => true ) );

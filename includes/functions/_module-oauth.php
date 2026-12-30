@@ -613,11 +613,13 @@ function fictioneer_oauth2_terminate( $return_url = null, $query_args = [], $anc
 function fictioneer_oauth_die( $message, $title = 'Error' ) {
   fictioneer_oauth2_delete_cookie();
 
+  $safe_title = esc_html( (string) $title );
+
   wp_die(
-    '<h1 style="margin-top: 0;">' . $title . '</h1>' .
-    '<p><pre>' . print_r( $message, true ) . '</pre></p>' .
-    '<p>The good news is, nothing has happened to your account. The bad new is, something is not working. Please try again later or contact an administrator for help. <a href="' . home_url() . '">Back to site</a></p>',
-    $title
+    '<h1 style="margin-top: 0;">' . $safe_title . '</h1>' .
+    '<p><pre>' . esc_html( print_r( $message, true ) ) . '</pre></p>' .
+    '<p>The good news is, nothing has happened to your account. The bad new is, something is not working. Please try again later or contact an administrator for help. <a href="' . esc_url( home_url() ) . '">Back to site</a></p>',
+    $safe_title
   );
 }
 
@@ -837,7 +839,7 @@ function fictioneer_oauth2_revoke_token( $url, $body ) {
 function fictioneer_oauth2_retrieve_user_body( $response ) {
   // Check retrieved response
   if ( is_wp_error( $response ) ) {
-    fictioneer_oauth_die( implode( '<br>', $response->get_error_messages() ) );
+    fictioneer_oauth_die( implode( "\n", $response->get_error_messages() ) );
   } else {
     $user = json_decode( wp_remote_retrieve_body( $response ) );
   }
@@ -851,7 +853,7 @@ function fictioneer_oauth2_retrieve_user_body( $response ) {
   $response_code = wp_remote_retrieve_response_code( $response );
 
   if ( $response_code < 200 || $response_code >= 300 ) {
-    fictioneer_oauth_die( wp_remote_retrieve_body( $response ), 'Error ' . $response );
+    fictioneer_oauth_die( wp_remote_retrieve_body( $response ), 'Error ' . wp_remote_retrieve_response_code( $response ) );
   }
 
   // All clear
@@ -1131,38 +1133,4 @@ function fictioneer_oauth2_twitch( $token_response, $cookie ) {
     ),
     $cookie
   );
-}
-
-/**
- * Perform OAuth 2.0 authentication for SubscribeStar
- *
- * @since 5.19.0
- *
- * @param object $token_response  Token request response.
- * @param array  $cookie          Decrypted data of the cookie.
- *
- * @return string Result code from fictioneer_oauth2_make_user().
- */
-
-function fictioneer_oauth2_subscribestar( $token_response, $cookie ) {
-  // GraphQL query
-  $query = "{ user { id name email email_verified avatar_url } subscriber { subscription { price } } }";
-
-  // Retrieve user data from SubscribeStar
-  $user_response = wp_remote_post(
-    FCN_OAUTH2_API_ENDPOINTS['subscribestar']['api'],
-    array(
-      'headers' => array(
-        'Accept' => 'application/json',
-        'Authorization' => 'Bearer ' . $token_response->access_token
-      ),
-      'body' => array( 'query' => $query ),
-      'blocking' => true,
-      'reject_unsafe_urls' => true,
-      'data_format' => 'body'
-    )
-  );
-
-  fictioneer_oauth2_delete_cookie();
-  wp_die( json_encode( $user_response ) );
 }

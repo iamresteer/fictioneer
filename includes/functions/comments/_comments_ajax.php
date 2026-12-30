@@ -89,6 +89,11 @@ function fictioneer_ajax_get_comment_section() {
     wp_send_json_error( array( 'error' => 'Invalid ID. Comments could not be loaded.' ) );
   }
 
+  // Abort if post cannot be read
+  if ( get_post_status( $post_id ) !== 'publish' && ! current_user_can( 'read_post', $post_id ) ) {
+    wp_send_json_error( array( 'error' => 'Post not accessible. Comments could not be loaded.' ) );
+  }
+
   // Abort if password required
   if ( post_password_required( $post ) ) {
     wp_send_json_error( array( 'error' => 'Password required. Comments could not be loaded.' ) );
@@ -107,7 +112,7 @@ function fictioneer_ajax_get_comment_section() {
     $query_args['order'] = $order;
   } else {
     // Still hide private comments but do not limit the types preemptively
-    $query_args = array( 'type__not_in' => 'private' );
+    $query_args['type__not_in'] = 'private';
   }
 
   // Filter query arguments

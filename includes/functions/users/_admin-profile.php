@@ -1798,10 +1798,14 @@ function fictioneer_ajax_search_posts_to_unlock() {
   }
 
   // Query
+  $post_status = ( current_user_can( 'edit_others_posts' ) || current_user_can( 'manage_options' ) )
+    ? 'any'
+    : 'publish';
+
   $posts = new WP_Query(
     array(
       'post_type' => $type ?: FICTIONEER_DEFAULT_POST_TYPES,
-      'post_status' => 'any',
+      'post_status' => $post_status,
       'orderby' => 'date',
       'order' => 'desc',
       'posts_per_page' => 20,

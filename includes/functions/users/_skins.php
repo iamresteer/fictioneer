@@ -31,8 +31,12 @@ function fictioneer_ajax_save_skins() {
 
   $skins = $_POST['skins'] ?? '';
 
-  if ( $skins === '' ) {
+  if ( ! is_string( $skins ) || $skins === '' ) {
     wp_send_json_error( array( 'error' => 'Missing arguments.' ) );
+  }
+
+  if ( strlen( $skins ) > 65536 ) {
+    wp_send_json_error( array( 'error' => 'Payload too large (SKIN-008).' ) );
   }
 
   $skins = wp_check_invalid_utf8( $skins, true );
@@ -41,11 +45,13 @@ function fictioneer_ajax_save_skins() {
     wp_send_json_error( array( 'error' => 'Invalid encoding.' ) );
   }
 
-  if ( $skins && Utils::json_validate( wp_unslash( $skins ) ) ) {
-    $decoded = json_decode( wp_unslash( $skins ), true );
+  $raw_json = wp_unslash( $skins );
+
+  if ( $raw_json && Utils::json_validate( $raw_json ) ) {
+    $decoded = json_decode( $raw_json, true );
     $fingerprint = Utils::get_user_fingerprint( $user->ID );
 
-    if ( ! $decoded || ! isset( $decoded['data'] ) ) {
+    if ( ! is_array( $decoded ) || ! isset( $decoded['data'] ) || ! is_array( $decoded['data'] ) ) {
       wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-001).' ) );
     }
 
@@ -57,7 +63,9 @@ function fictioneer_ajax_save_skins() {
       wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-003).' ) );
     }
 
-    foreach( $decoded['data'] as $sub_array ) {
+    $allowed_keys = ['name', 'author', 'version', 'css'];
+
+    foreach ( $decoded['data'] as $skin_key => $sub_array ) {
       if ( ! is_array( $sub_array ) ) {
         wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-004).' ) );
       }
@@ -66,22 +74,40 @@ function fictioneer_ajax_save_skins() {
         wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-005).' ) );
       }
 
-      $allowed_keys = ['name', 'author', 'version', 'css'];
-
       foreach ( $sub_array as $sub_key => $value ) {
         if ( ! in_array( $sub_key, $allowed_keys, true ) ) {
           wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-006).' ) );
         }
 
-        if ( $sub_key === 'css' && Sanitizer::sanitize_css( wp_unslash( $value ), true, false ) === '' ) {
-          wp_send_json_error( array( 'error' => 'Invalid CSS (SKIN-007).' ) );
+        if ( $sub_key === 'css' ) {
+          if ( ! is_string( $value ) ) {
+            wp_send_json_error( array( 'error' => 'Invalid CSS (SKIN-007).' ) );
+          }
+
+          $sanitized_css = Sanitizer::sanitize_css( $value, true, false );
+
+          if ( $sanitized_css === '' ) {
+            wp_send_json_error( array( 'error' => 'Invalid CSS (SKIN-007).' ) );
+          }
+
+          $decoded['data'][ $skin_key ]['css'] = $sanitized_css;
+        } elseif ( $value !== null && ! is_string( $value ) ) {
+          wp_send_json_error( array( 'error' => 'Invalid JSON (SKIN-006).' ) );
+        } elseif ( is_string( $value ) ) {
+          $decoded['data'][ $skin_key ][ $sub_key ] = sanitize_text_field( $value );
         }
       }
     }
 
+    $clean_skins = wp_json_encode( $decoded );
+
+    if ( ! is_string( $clean_skins ) || $clean_skins === '' ) {
+      wp_send_json_error( array( 'error' => 'Skins could not be uploaded.' ) );
+    }
+
     delete_user_meta( $user->ID, 'fictioneer_skins' ); // Just easier this way
 
-    if ( update_user_meta( $user->ID, 'fictioneer_skins', $skins ) ) {
+    if ( update_user_meta( $user->ID, 'fictioneer_skins', wp_slash( $clean_skins ) ) ) {
       wp_send_json_success( array( 'message' => __( 'Skins uploaded successfully.', 'fictioneer' ) ) );
     } else {
       wp_send_json_error( array( 'error' => 'Skins could not be uploaded.' ) );

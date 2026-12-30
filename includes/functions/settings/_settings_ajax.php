@@ -45,8 +45,41 @@ function fictioneer_ajax_delete_epub() {
     }
 
     // Setup
-    $file_name = sanitize_text_field( $_POST['name'] ) . '.epub';
-    $path = wp_upload_dir()['basedir'] . '/epubs/' . $file_name;
+    $raw_name = wp_unslash( $_POST['name'] ?? '' );
+
+    if (
+      ! is_string( $raw_name ) ||
+      $raw_name === '' ||
+      $raw_name === '.' ||
+      $raw_name === '..' ||
+      strpos( $raw_name, "\0" ) !== false ||
+      strpos( $raw_name, '/' ) !== false ||
+      strpos( $raw_name, '\\' ) !== false ||
+      basename( $raw_name ) !== $raw_name
+    ) {
+      wp_send_json_error( array( 'notice' => __( 'Invalid file name.', 'fictioneer' ) ) );
+    }
+
+    $safe_name = sanitize_file_name( basename( $raw_name ) );
+
+    if ( $safe_name === '' || $safe_name === '.' || $safe_name === '..' ) {
+      wp_send_json_error( array( 'notice' => __( 'Invalid file name.', 'fictioneer' ) ) );
+    }
+
+    $file_name = $safe_name . '.epub';
+    $epubs_dir = realpath( wp_upload_dir()['basedir'] . '/epubs' );
+    $raw_path = $epubs_dir ? $epubs_dir . DIRECTORY_SEPARATOR . $file_name : '';
+    $path = $raw_path ? realpath( $raw_path ) : false;
+
+    if (
+      ! $epubs_dir ||
+      ! $path ||
+      is_link( $raw_path ) ||
+      ! is_file( $path ) ||
+      strpos( $path, $epubs_dir . DIRECTORY_SEPARATOR ) !== 0
+    ) {
+      wp_send_json_error( array( 'notice' => __( 'File not found.', 'fictioneer' ) ) );
+    }
 
     // Delete file from directory
     wp_delete_file( $path );

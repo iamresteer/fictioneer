@@ -282,15 +282,168 @@ if ( ! function_exists( 'fictioneer_add_epub_cover' ) ) {
     }
 
     // Setup
-    $path_parts = pathinfo( get_the_post_thumbnail_url( $story_id, 'full' ) );
-    $path_extension = isset( $path_parts['extension'] ) ? $path_parts['extension'] : 'jpg';
-    $extension = preg_replace( '/(?<=\.jpg|jpeg|png|gif|webp|svg|avif|apng|tiff).+/', '', '.' . $path_extension ); // Remove query params
-
-    // Copy image
-    copy(
-      get_the_post_thumbnail_url( $story_id, 'full' ),
-      $epub_dir . '/OEBPS/Images/cover' . $extension
+    $raw_url = trim( (string) get_the_post_thumbnail_url( $story_id, 'full' ) );
+    $images_dir = realpath( $epub_dir . '/OEBPS/Images' );
+    $max_image_bytes = 5 * 1024 * 1024;
+    $allowed_extensions = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+    $allowed_image_types = array(
+      IMAGETYPE_JPEG => array( 'ext' => 'jpg', 'mime' => 'jpeg' ),
+      IMAGETYPE_PNG => array( 'ext' => 'png', 'mime' => 'png' ),
+      IMAGETYPE_GIF => array( 'ext' => 'gif', 'mime' => 'gif' )
     );
+
+    if ( defined( 'IMAGETYPE_WEBP' ) ) {
+      $allowed_image_types[ IMAGETYPE_WEBP ] = array( 'ext' => 'webp', 'mime' => 'webp' );
+    }
+
+    if ( ! $raw_url || ! $images_dir || ! is_dir( $images_dir ) ) {
+      return;
+    }
+
+    // Parse and strictly allow only http/https URLs with a host and path
+    $parsed_url = wp_parse_url( $raw_url );
+
+    if (
+      ! is_array( $parsed_url ) ||
+      empty( $parsed_url['scheme'] ) ||
+      empty( $parsed_url['host'] ) ||
+      empty( $parsed_url['path'] )
+    ) {
+      return;
+    }
+
+    $scheme = strtolower( $parsed_url['scheme'] );
+
+    if ( $scheme !== 'http' && $scheme !== 'https' ) {
+      return;
+    }
+
+    $host = strtolower( $parsed_url['host'] );
+    $port = (int) ( $parsed_url['port'] ?? ( $scheme === 'https' ? 443 : 80 ) );
+    $url_path = $parsed_url['path'];
+    $decoded_path = rawurldecode( $url_path );
+
+    if ( strpos( $decoded_path, "\0" ) !== false ) {
+      return;
+    }
+
+    $url_extension = strtolower( pathinfo( $decoded_path, PATHINFO_EXTENSION ) );
+
+    if ( $url_extension !== '' && ! in_array( $url_extension, $allowed_extensions, true ) ) {
+      return;
+    }
+
+    // Determine whether URL points to local uploads
+    $upload_dir = wp_upload_dir();
+    $upload_basedir = ! empty( $upload_dir['basedir'] ) ? realpath( $upload_dir['basedir'] ) : false;
+    $upload_baseurl = ! empty( $upload_dir['baseurl'] ) ? untrailingslashit( $upload_dir['baseurl'] ) : '';
+    $upload_parts = $upload_baseurl ? wp_parse_url( $upload_baseurl ) : false;
+    $upload_host = is_array( $upload_parts ) && ! empty( $upload_parts['host'] ) ? strtolower( $upload_parts['host'] ) : '';
+    $upload_scheme = is_array( $upload_parts ) && ! empty( $upload_parts['scheme'] ) ? strtolower( $upload_parts['scheme'] ) : '';
+    $upload_port = is_array( $upload_parts ) ? (int) ( $upload_parts['port'] ?? ( $upload_scheme === 'https' ? 443 : 80 ) ) : 0;
+    $upload_base_path = is_array( $upload_parts ) ? untrailingslashit( $upload_parts['path'] ?? '' ) : '';
+
+    $is_local_upload = (
+      $upload_basedir &&
+      $upload_host !== '' &&
+      $host === $upload_host &&
+      $port === $upload_port &&
+      ( $upload_base_path === '' ? strpos( $url_path, '/' ) === 0 : strpos( $url_path, $upload_base_path . '/' ) === 0 )
+    );
+
+    $image_bytes = null;
+
+    if ( $is_local_upload ) {
+      $relative_path = ltrim( substr( $url_path, strlen( $upload_base_path ) ), '/' );
+      $relative_path = rawurldecode( $relative_path );
+
+      if ( $relative_path === '' || strpos( $relative_path, "\0" ) !== false ) {
+        return;
+      }
+
+      $candidate_path = $upload_basedir . DIRECTORY_SEPARATOR . str_replace( '/', DIRECTORY_SEPARATOR, $relative_path );
+
+      if ( is_link( $candidate_path ) ) {
+        return;
+      }
+
+      $real_source = realpath( $candidate_path );
+
+      if (
+        ! $real_source ||
+        ! is_file( $real_source ) ||
+        strpos( $real_source, $upload_basedir . DIRECTORY_SEPARATOR ) !== 0
+      ) {
+        return;
+      }
+
+      $file_size = filesize( $real_source );
+
+      if ( $file_size === false || $file_size < 1 || $file_size > $max_image_bytes ) {
+        return;
+      }
+
+      $image_bytes = file_get_contents( $real_source, false, null, 0, $max_image_bytes + 1 );
+
+      if ( ! is_string( $image_bytes ) || $image_bytes === '' || strlen( $image_bytes ) > $max_image_bytes ) {
+        return;
+      }
+    } else {
+      $response = wp_safe_remote_get(
+        $raw_url,
+        array(
+          'timeout' => 10,
+          'redirection' => 3,
+          'reject_unsafe_urls' => true,
+          'limit_response_size' => $max_image_bytes
+        )
+      );
+
+      if ( is_wp_error( $response ) || wp_remote_retrieve_response_code( $response ) !== 200 ) {
+        return;
+      }
+
+      $image_bytes = wp_remote_retrieve_body( $response );
+
+      if ( ! is_string( $image_bytes ) || $image_bytes === '' || strlen( $image_bytes ) > $max_image_bytes ) {
+        return;
+      }
+    }
+
+    // Validate actual image content type and map extension from detected type
+    $image_info = @getimagesizefromstring( $image_bytes );
+
+    if ( ! is_array( $image_info ) || ! isset( $allowed_image_types[ $image_info[2] ] ) ) {
+      return;
+    }
+
+    $detected = $allowed_image_types[ $image_info[2] ];
+    $extension = ( $url_extension === 'jpeg' && $detected['ext'] === 'jpg' ) ? 'jpeg' : $detected['ext'];
+    $target_filename = sanitize_file_name( basename( 'cover.' . $extension ) );
+    $destination_path = $images_dir . DIRECTORY_SEPARATOR . $target_filename;
+    $destination_parent = realpath( dirname( $destination_path ) );
+
+    if ( ! $destination_parent || $destination_parent !== $images_dir || is_link( $destination_path ) ) {
+      return;
+    }
+
+    if ( file_exists( $destination_path ) ) {
+      $real_destination = realpath( $destination_path );
+
+      if (
+        ! $real_destination ||
+        ! is_file( $real_destination ) ||
+        strpos( $real_destination, $images_dir . DIRECTORY_SEPARATOR ) !== 0
+      ) {
+        return;
+      }
+
+      $destination_path = $real_destination;
+    }
+
+    if ( file_put_contents( $destination_path, $image_bytes ) === false ) {
+      return;
+    }
 
     // Build HTML from template
     $cov = new DOMDocument();
@@ -298,7 +451,7 @@ if ( ! function_exists( 'fictioneer_add_epub_cover' ) ) {
     $cov->preserveWhiteSpace = false;
     $cov->formatOutput = true;
     $cover_img = $cov->getElementsByTagName( 'img' )->item( 0 );
-    $cover_img->setAttribute( 'src', '../Images/cover' . $extension );
+    $cover_img->setAttribute( 'src', '../Images/' . $target_filename );
     $cover_file = fopen( $epub_dir . '/OEBPS/Text/cover.html', 'w' );
 
     // Write HTML to new file in ePUB directory
@@ -471,38 +624,200 @@ if ( ! function_exists( 'fictioneer_add_epub_chapters' ) ) {
         }
 
         // Copy images displayed in chapter to ePUB directory and remember them for later
+        $upload_dir = wp_upload_dir();
+        $upload_basedir = ! empty( $upload_dir['basedir'] ) ? realpath( $upload_dir['basedir'] ) : false;
+        $upload_baseurl = ! empty( $upload_dir['baseurl'] ) ? untrailingslashit( $upload_dir['baseurl'] ) : '';
+        $upload_parts = $upload_baseurl ? wp_parse_url( $upload_baseurl ) : false;
+        $upload_host = is_array( $upload_parts ) && ! empty( $upload_parts['host'] ) ? strtolower( $upload_parts['host'] ) : '';
+        $upload_scheme = is_array( $upload_parts ) && ! empty( $upload_parts['scheme'] ) ? strtolower( $upload_parts['scheme'] ) : '';
+        $upload_port = is_array( $upload_parts ) ? (int) ( $upload_parts['port'] ?? ( $upload_scheme === 'https' ? 443 : 80 ) ) : 0;
+        $upload_base_path = is_array( $upload_parts ) ? untrailingslashit( $upload_parts['path'] ?? '' ) : '';
+        $images_dir = realpath( $epub_dir . '/OEBPS/Images' );
+        $max_image_bytes = 5 * 1024 * 1024;
+        $allowed_extensions = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+        $allowed_image_types = array(
+          IMAGETYPE_JPEG => array( 'ext' => 'jpg', 'mime' => 'jpeg' ),
+          IMAGETYPE_PNG => array( 'ext' => 'png', 'mime' => 'png' ),
+          IMAGETYPE_GIF => array( 'ext' => 'gif', 'mime' => 'gif' )
+        );
+
+        if ( defined( 'IMAGETYPE_WEBP' ) ) {
+          $allowed_image_types[ IMAGETYPE_WEBP ] = array( 'ext' => 'webp', 'mime' => 'webp' );
+        }
+
         foreach ( $finder->query( "//*[contains(@class, 'wp-block-image')]" ) as $node ) {
           // Extract image from wrapper(s)
           $img = $node->childNodes->item( 0 );
+
+          if ( ! $img ) {
+            continue;
+          }
 
           if ( $img->childNodes->item( 0 ) ) {
             $img = $img->childNodes->item( 0 );
           }
 
           // Get attributes
-          $url = urldecode( $img->getAttribute( 'src' ) );
+          $raw_url = trim( $img->getAttribute( 'src' ) );
           $alt = urldecode( $img->getAttribute( 'alt' ) );
 
-          // Abort if...
-          if ( ! $url ) {
+          // Abort if empty or missing destination directory
+          if ( ! $raw_url || ! $images_dir || ! is_dir( $images_dir ) ) {
             continue;
           }
 
-          // Prepare path (remove unwanted extensions, e.g. '.jpg?_i=AA')
-          $path_parts = pathinfo( $url );
-          $path_extension = isset( $path_parts['extension'] ) ? $path_parts['extension'] : 'jpg';
-          $extension = preg_replace( '/(?<=\.jpg|jpeg|png|gif|webp|svg|avif|apng).+/', '', '.' . $path_extension );
+          // Parse and strictly allow only http/https URLs with a host and path
+          $parsed_url = wp_parse_url( $raw_url );
 
-          // Copy image to ePUb directory
-          copy( $url, $epub_dir . '/OEBPS/Images/' . $path_parts['filename'] . $extension );
+          if (
+            ! is_array( $parsed_url ) ||
+            empty( $parsed_url['scheme'] ) ||
+            empty( $parsed_url['host'] ) ||
+            empty( $parsed_url['path'] )
+          ) {
+            continue;
+          }
+
+          $scheme = strtolower( $parsed_url['scheme'] );
+
+          if ( $scheme !== 'http' && $scheme !== 'https' ) {
+            continue;
+          }
+
+          $host = strtolower( $parsed_url['host'] );
+          $port = (int) ( $parsed_url['port'] ?? ( $scheme === 'https' ? 443 : 80 ) );
+          $url_path = $parsed_url['path'];
+          $decoded_path = rawurldecode( $url_path );
+
+          if ( strpos( $decoded_path, "\0" ) !== false ) {
+            continue;
+          }
+
+          // If the URL includes an extension, reject anything outside the safe raster allowlist
+          $url_extension = strtolower( pathinfo( $decoded_path, PATHINFO_EXTENSION ) );
+
+          if ( $url_extension !== '' && ! in_array( $url_extension, $allowed_extensions, true ) ) {
+            continue;
+          }
+
+          // Read from local uploads (realpath-contained) or fetch safely via wp_safe_remote_get()
+          $image_bytes = null;
+          $is_local_upload = (
+            $upload_basedir &&
+            $upload_host !== '' &&
+            $host === $upload_host &&
+            $port === $upload_port &&
+            ( $upload_base_path === '' ? strpos( $url_path, '/' ) === 0 : strpos( $url_path, $upload_base_path . '/' ) === 0 )
+          );
+
+          if ( $is_local_upload ) {
+            $relative_path = ltrim( substr( $url_path, strlen( $upload_base_path ) ), '/' );
+            $relative_path = rawurldecode( $relative_path );
+
+            if ( $relative_path === '' || strpos( $relative_path, "\0" ) !== false ) {
+              continue;
+            }
+
+            $candidate_path = $upload_basedir . DIRECTORY_SEPARATOR . str_replace( '/', DIRECTORY_SEPARATOR, $relative_path );
+
+            if ( is_link( $candidate_path ) ) {
+              continue;
+            }
+
+            $real_source = realpath( $candidate_path );
+
+            if (
+              ! $real_source ||
+              ! is_file( $real_source ) ||
+              strpos( $real_source, $upload_basedir . DIRECTORY_SEPARATOR ) !== 0
+            ) {
+              continue;
+            }
+
+            $file_size = filesize( $real_source );
+
+            if ( $file_size === false || $file_size < 1 || $file_size > $max_image_bytes ) {
+              continue;
+            }
+
+            $image_bytes = file_get_contents( $real_source, false, null, 0, $max_image_bytes + 1 );
+
+            if ( ! is_string( $image_bytes ) || $image_bytes === '' || strlen( $image_bytes ) > $max_image_bytes ) {
+              continue;
+            }
+          } else {
+            $response = wp_safe_remote_get(
+              $raw_url,
+              array(
+                'timeout' => 10,
+                'redirection' => 3,
+                'reject_unsafe_urls' => true,
+                'limit_response_size' => $max_image_bytes
+              )
+            );
+
+            if ( is_wp_error( $response ) || wp_remote_retrieve_response_code( $response ) !== 200 ) {
+              continue;
+            }
+
+            $image_bytes = wp_remote_retrieve_body( $response );
+
+            if ( ! is_string( $image_bytes ) || $image_bytes === '' || strlen( $image_bytes ) > $max_image_bytes ) {
+              continue;
+            }
+          }
+
+          // Validate actual image content type and map extension from detected type
+          $image_info = @getimagesizefromstring( $image_bytes );
+
+          if ( ! is_array( $image_info ) || ! isset( $allowed_image_types[ $image_info[2] ] ) ) {
+            continue;
+          }
+
+          $detected = $allowed_image_types[ $image_info[2] ];
+          $extension = ( $url_extension === 'jpeg' && $detected['ext'] === 'jpg' ) ? 'jpeg' : $detected['ext'];
+
+          // Build sanitized filename and ensure destination stays inside the EPUB Images directory
+          $raw_filename = pathinfo( $decoded_path, PATHINFO_FILENAME );
+          $safe_filename = sanitize_file_name( basename( $raw_filename ) );
+
+          if ( $safe_filename === '' || $safe_filename === '.' || $safe_filename === '..' ) {
+            $safe_filename = 'image-' . substr( md5( $raw_url ), 0, 12 );
+          }
+
+          $target_filename = $safe_filename . '.' . $extension;
+          $destination_path = $images_dir . DIRECTORY_SEPARATOR . $target_filename;
+          $destination_parent = realpath( dirname( $destination_path ) );
+
+          if ( ! $destination_parent || $destination_parent !== $images_dir || is_link( $destination_path ) ) {
+            continue;
+          }
+
+          if ( file_exists( $destination_path ) ) {
+            $real_destination = realpath( $destination_path );
+
+            if (
+              ! $real_destination ||
+              ! is_file( $real_destination ) ||
+              strpos( $real_destination, $images_dir . DIRECTORY_SEPARATOR ) !== 0
+            ) {
+              continue;
+            }
+
+            $destination_path = $real_destination;
+          }
+
+          if ( file_put_contents( $destination_path, $image_bytes ) === false ) {
+            continue;
+          }
 
           // Create new image node
           $new_img = $doc->createElement( 'img' );
-          $new_img->setAttribute( 'src', '../Images/' . $path_parts['basename'] );
+          $new_img->setAttribute( 'src', '../Images/' . $target_filename );
           $new_img->setAttribute( 'alt', $alt );
 
           // Add image to list
-          $image_list[] = [ $path_parts['filename'] . $extension, substr( $extension, 1 ) ];
+          $image_list[] = [ $target_filename, $detected['mime'] ];
 
           // Replace wrapped image node with cleaned image node
           $node->parentNode->insertBefore( $new_img, $node->nextSibling );
@@ -1068,16 +1383,20 @@ function fictioneer_generate_epub() {
   // Validate story ID
   $story_id = fictioneer_validate_id( $story_id, 'fcn_story' );
 
-  // Abort if not a valid story ID or password protected...
-  if ( ! $story_id || post_password_required( $story_id ) ) {
+  // Abort if not a valid published story ID or password protected...
+  if ( ! $story_id || get_post_status( $story_id ) !== 'publish' || post_password_required( $story_id ) ) {
     fictioneer_epub_return_and_exit();
   }
 
   // Locked?
   $lock = get_transient( "fictioneer_epub_wip_{$story_id}" );
 
-  if ( ! empty( $lock ) && absint( $lock ) + 30 < time() ) {
-    fictioneer_epub_return_and_exit();
+  if ( ! empty( $lock ) ) {
+    if ( absint( $lock ) + 30 > time() ) {
+      fictioneer_epub_return_and_exit();
+    }
+
+    delete_transient( "fictioneer_epub_wip_{$story_id}" );
   }
 
   // Setup
@@ -1247,11 +1566,15 @@ function fictioneer_ajax_download_epub() {
   $story_id = absint( $_POST['story_id'] ?? 0 );
   $lock = get_transient( "fictioneer_epub_wip_{$story_id}" );
 
-  if ( ! empty( $lock ) && absint( $lock ) + 30 < time() ) {
-    wp_send_json_error();
-  } else {
-    wp_send_json_success();
+  if ( ! empty( $lock ) ) {
+    if ( absint( $lock ) + 30 > time() ) {
+      wp_send_json_error();
+    }
+
+    delete_transient( "fictioneer_epub_wip_{$story_id}" );
   }
+
+  wp_send_json_success();
 }
 
 if ( get_option( 'fictioneer_enable_epubs' ) ) {

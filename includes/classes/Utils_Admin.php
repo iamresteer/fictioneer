@@ -648,11 +648,29 @@ final class Utils_Admin {
    */
 
   public static function url_exists( $url ) : bool {
-    if ( empty( $url ) ) {
+    if ( empty( $url ) || ! is_string( $url ) ) {
       return false;
     }
 
-    $response = wp_remote_head( $url, array( 'timeout' => 2, 'redirection' => 0 ) );
+    $parsed_url = wp_parse_url( $url );
+
+    if (
+      ! is_array( $parsed_url ) ||
+      empty( $parsed_url['scheme'] ) ||
+      empty( $parsed_url['host'] ) ||
+      ! in_array( strtolower( $parsed_url['scheme'] ), ['http', 'https'], true )
+    ) {
+      return false;
+    }
+
+    $response = wp_safe_remote_head(
+      $url,
+      array(
+        'timeout' => 2,
+        'redirection' => 0,
+        'reject_unsafe_urls' => true
+      )
+    );
 
     if ( is_wp_error( $response ) ) {
       return false;

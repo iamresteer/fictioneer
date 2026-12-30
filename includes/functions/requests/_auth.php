@@ -44,9 +44,13 @@ function ffcnr_get_avatar_url( $user, $size = 96 ) {
     empty( $meta['fictioneer_enforce_gravatar'] ) &&
     ! empty( $meta['fictioneer_external_avatar_url'] )
   ) {
-    $url = filter_var( (string) $meta['fictioneer_external_avatar_url'], FILTER_SANITIZE_URL);
+    $raw_url = trim( (string) $meta['fictioneer_external_avatar_url'] );
+    $url = ( function_exists( 'esc_url_raw' ) && function_exists( 'wp_kses_bad_protocol' ) )
+      ? esc_url_raw( $raw_url, ['http', 'https'] )
+      : filter_var( $raw_url, FILTER_SANITIZE_URL );
+    $scheme = $url ? strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) ) : '';
 
-    if ( $url ) {
+    if ( $url && ( $scheme === 'http' || $scheme === 'https' ) ) {
       return $url;
     }
   }
@@ -248,9 +252,10 @@ function fictioneer_get_user_fingerprint( $user ) {
     return '';
   }
 
-  $data = 'fictioneer|' . $user->ID . '|' . $user->user_registered;
+  $key = ( defined( 'AUTH_KEY' ) ? AUTH_KEY : '' ) . ( defined( 'AUTH_SALT' ) ? AUTH_SALT : '' );
+  $data = md5( 'fictioneer|' . (int) $user->ID . '|' . $user->user_registered );
 
-  return substr( hash_hmac( 'sha256', $data, '' ), 0, 32 );
+  return substr( hash_hmac( 'sha256', $data, $key ), 0, 32 );
 }
 
 /**
