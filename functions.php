@@ -886,3 +886,9 @@ require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_hub-sync.php';
  */
 
 require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_downloads-hq.php';
+
+/**
+ * Stories & Chapters Hub Sync feature.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_hub-sync-library.php';

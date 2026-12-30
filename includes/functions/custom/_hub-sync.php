@@ -85,7 +85,9 @@ function fictioneer_hub_sync_register_module( $slug, array $config ) : bool {
     'sanitize_callback' => null,
     'export_callback' => null,
     'apply_callback' => null,
-    'hash_callback' => null
+    'hash_callback' => null,
+    'validate_row_callback' => null,
+    'after_apply_callback' => null
   );
 
   $merged = array_merge( $defaults, array_intersect_key( $config, $defaults ) );
@@ -158,11 +160,14 @@ function fictioneer_hub_sync_generate_uid( $prefix = 'hub' ) : string {
 }
 
 /**
- * Sanitize a user- or import-supplied sync UID.
+ * Validate and normalize a user- or import-supplied sync UID.
+ *
+ * Accepts deterministic IDs (e.g., `pg-2701`, `pg-2701-ch-001`) and UUID-based
+ * IDs (e.g., `dl-<uuid4>`), enforcing `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`.
  *
  * @param mixed $raw  Raw UID value.
  *
- * @return string Cleaned UID (max 100 chars) or empty string.
+ * @return string Valid UID or empty string if invalid.
  */
 
 function fictioneer_hub_sync_sanitize_uid( $raw ) : string {
@@ -171,10 +176,9 @@ function fictioneer_hub_sync_sanitize_uid( $raw ) : string {
   }
 
   $uid = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/u', '', (string) $raw ) );
-  $uid = (string) preg_replace( '/[^a-zA-Z0-9._:-]/', '', $uid );
 
-  if ( strlen( $uid ) > 100 ) {
-    $uid = substr( $uid, 0, 100 );
+  if ( $uid === '' || preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/', $uid ) !== 1 ) {
+    return '';
   }
 
   return $uid;
@@ -319,7 +323,7 @@ function fictioneer_hub_sync_compute_hash( array $canonical_item ) : string {
 
 function fictioneer_hub_sync_diff_fields( array $existing, array $incoming ) : array {
   $changed = [];
-  $simple_keys = ['title', 'excerpt', 'content', 'sync_uid', 'version_code', 'downloads', 'taxonomies'];
+  $simple_keys = ['title', 'excerpt', 'content', 'sync_uid', 'version_code', 'story_sync_uid', 'chapter_order', 'downloads', 'source_meta', 'taxonomies'];
 
   foreach ( $simple_keys as $key ) {
     $ev = fictioneer_hub_sync_canonicalize( $existing[ $key ] ?? null );
@@ -793,6 +797,12 @@ function fictioneer_hub_sync_handle_import_preview() {
     $target_post_id = 0;
     $diff_summary = __( 'New item', 'fictioneer' );
 
+    $matches = array(
+      'by_uid' => [],
+      'by_uid_version' => [],
+      'by_title_version' => []
+    );
+
     $pair_key = $uid !== '' ? ( $uid . '|' . fictioneer_hub_sync_version_compare_key( $version ) ) : '';
 
     if ( $pair_key !== '' && ( $pair_counts[ $pair_key ] ?? 0 ) > 1 ) {
@@ -847,7 +857,7 @@ function fictioneer_hub_sync_handle_import_preview() {
       }
     }
 
-    $rows[] = array(
+    $row_preview = array(
       'index' => $index,
       'status' => $row_status,
       'checked' => $checked,
@@ -856,10 +866,51 @@ function fictioneer_hub_sync_handle_import_preview() {
       'sync_uid' => $uid,
       'version_code' => $version,
       'diff_summary' => $diff_summary,
+      'resolved' => [],
       'item' => $item
     );
 
-    $counts[ $row_status ]++;
+    if ( is_callable( $module['validate_row_callback'] ) ) {
+      $validation = call_user_func(
+        $module['validate_row_callback'],
+        $row_preview,
+        $item,
+        $matches,
+        array(
+          'module' => $module,
+          'slug' => $slug,
+          'index' => $index,
+          'pair_count' => $pair_key !== '' ? ( $pair_counts[ $pair_key ] ?? 0 ) : 0
+        )
+      );
+
+      if ( is_array( $validation ) ) {
+        $val_status = isset( $validation['status'] ) ? (string) $validation['status'] : '';
+        $val_reason = isset( $validation['reason'] ) && is_string( $validation['reason'] ) ? trim( $validation['reason'] ) : '';
+
+        // Allow callback to escalate to conflict/invalid (never downgrade an existing conflict/invalid)
+        if (
+          in_array( $val_status, ['conflict', 'invalid'], true ) &&
+          ! in_array( $row_preview['status'], ['conflict', 'invalid'], true )
+        ) {
+          $row_preview['status'] = $val_status;
+          $row_preview['checked'] = false;
+
+          if ( $val_reason !== '' ) {
+            $row_preview['diff_summary'] = $val_reason;
+          }
+        } elseif ( $val_reason !== '' ) {
+          $row_preview['diff_summary'] = $row_preview['diff_summary'] . ' — ' . $val_reason;
+        }
+
+        if ( isset( $validation['resolved'] ) && is_array( $validation['resolved'] ) ) {
+          $row_preview['resolved'] = $validation['resolved'];
+        }
+      }
+    }
+
+    $rows[] = $row_preview;
+    $counts[ $row_preview['status'] ]++;
   }
 
   $user_id = get_current_user_id();
@@ -957,6 +1008,7 @@ function fictioneer_hub_sync_handle_import_apply() {
     'errors' => []
   );
 
+  $applied_entries = [];
   $applicable_statuses = ['create', 'new_version', 'update'];
 
   foreach ( $preview['rows'] as $row ) {
@@ -1006,10 +1058,45 @@ function fictioneer_hub_sync_handle_import_apply() {
       continue;
     }
 
+    $applied_post_id = is_array( $apply_result )
+      ? absint( $apply_result['post_id'] ?? 0 )
+      : absint( $apply_result );
+
+    $applied_entries[] = array(
+      'post_id' => $applied_post_id,
+      'status' => $status,
+      'row' => $row,
+      'result' => $apply_result
+    );
+
     if ( $status === 'update' ) {
       $summary['updated']++;
     } else {
       $summary['created']++;
+    }
+  }
+
+  if ( is_callable( $module['after_apply_callback'] ) ) {
+    $after_results = $summary;
+    $after_results['applied'] = $applied_entries;
+
+    $after_output = call_user_func(
+      $module['after_apply_callback'],
+      $after_results,
+      array(
+        'module' => $module,
+        'slug' => $slug,
+        'target_status' => $target_status,
+        'user_id' => $user_id
+      )
+    );
+
+    if ( is_wp_error( $after_output ) ) {
+      $summary['errors'][] = $after_output->get_error_message();
+    } elseif ( is_array( $after_output ) && ! empty( $after_output['errors'] ) && is_array( $after_output['errors'] ) ) {
+      foreach ( $after_output['errors'] as $err ) {
+        $summary['errors'][] = (string) $err;
+      }
     }
   }
 
