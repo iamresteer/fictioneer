@@ -874,3 +874,9 @@ if ( ! is_admin() ) {
  */
 
 require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_resource-card.php';
+
+/**
+ * Downloads HQ (fcn_download CPT) feature.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_downloads-hq.php';
