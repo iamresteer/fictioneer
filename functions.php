@@ -864,3 +864,31 @@ if ( ! is_admin() ) {
 
   require_once __DIR__ . '/includes/functions/hooks/_mobile_menu_hooks.php';
 }
+
+// =============================================================================
+// CUSTOM FEATURES
+// =============================================================================
+
+/**
+ * Book/Blog Metadata & Download Card feature.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_resource-card.php';
+
+/**
+ * Shared Hub Sync (verified JSON import/export) engine.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_hub-sync.php';
+
+/**
+ * Downloads HQ (fcn_download CPT) feature.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_downloads-hq.php';
+
+/**
+ * Stories & Chapters Hub Sync feature.
+ */
+
+require_once FICTIONEER_THEME_DIR . 'includes/functions/custom/_hub-sync-library.php';

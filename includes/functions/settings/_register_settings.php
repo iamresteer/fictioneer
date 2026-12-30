@@ -824,6 +824,12 @@ define( 'FICTIONEER_OPTIONS', array(
       'sanitize_callback' => [ Sanitizer_Admin::class, 'sanitize_page_id' ],
       'default' => -1
     ),
+    'fictioneer_downloads_page' => array(
+      'name' => 'fictioneer_downloads_page',
+      'group' => 'fictioneer-settings-general-group',
+      'sanitize_callback' => [ Sanitizer_Admin::class, 'sanitize_page_id' ],
+      'default' => -1
+    ),
     'fictioneer_bookshelf_page' => array(
       'name' => 'fictioneer_bookshelf_page',
       'group' => 'fictioneer-settings-general-group',
@@ -1224,6 +1230,7 @@ function fictioneer_get_option_label( $option ) {
       'fictioneer_chapters_page' => __( 'Chapters page assignment', 'fictioneer' ),
       'fictioneer_recommendations_page' => __( 'Recommendations page assignment', 'fictioneer' ),
       'fictioneer_collections_page' => __( 'Collections page assignment', 'fictioneer' ),
+      'fictioneer_downloads_page' => __( 'Downloads page assignment', 'fictioneer' ),
       'fictioneer_bookshelf_page' => __( 'Bookshelf page assignment', 'fictioneer' ),
       'fictioneer_404_page' => __( '404 page assignment', 'fictioneer' ),
       'fictioneer_authors_page' => __( 'Author index page assignment', 'fictioneer' ),
@@ -1383,6 +1390,13 @@ add_filter( 'sanitize_option_fictioneer_recommendations_page', function( $new_va
 add_filter( 'sanitize_option_fictioneer_collections_page', function( $new_value ) {
   $link = get_permalink( $new_value );
   update_option( 'fictioneer_collections_page_link', $link, true );
+
+  return $new_value;
+}, 99);
+
+add_filter( 'sanitize_option_fictioneer_downloads_page', function( $new_value ) {
+  $link = get_permalink( $new_value );
+  update_option( 'fictioneer_downloads_page_link', $link, true );
 
   return $new_value;
 }, 99);

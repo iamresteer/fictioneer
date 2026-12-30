@@ -1939,6 +1939,10 @@ function fictioneer_setup_default_pages() {
       'name' => __( 'Collections', 'fictioneer' ),
       'template' => 'collections.php'
     ),
+    'fictioneer_downloads_page' => array(
+      'name' => __( 'Downloads', 'fictioneer' ),
+      'template' => 'downloads.php'
+    ),
     'fictioneer_authors_page' => array(
       'name' => __( 'Authors', 'fictioneer' ),
       'template' => 'singular-authors-advanced.php'
