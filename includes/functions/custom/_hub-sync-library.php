@@ -659,12 +659,28 @@ function fictioneer_library_hub_save_metabox( $post_id ) {
   update_post_meta( $post_id, '_fcn_version_code', wp_slash( $version_code ) );
 
   if ( $post_type === 'fcn_chapter' && array_key_exists( 'chapter_order', $raw ) ) {
+    $old_order = fictioneer_library_hub_sanitize_chapter_order( get_post_meta( $post_id, '_fcn_chapter_order', true ) );
     $order = fictioneer_library_hub_sanitize_chapter_order( $raw['chapter_order'] );
 
     if ( $order === null ) {
       delete_post_meta( $post_id, '_fcn_chapter_order' );
     } else {
       update_post_meta( $post_id, '_fcn_chapter_order', $order );
+    }
+
+    // Handle full-editor _fcn_chapter_order edits made in the same save as publishing (save_post runs after transition_post_status)
+    if ( $old_order !== $order && in_array( get_post_status( $post_id ), [ 'publish', 'private' ], true ) ) {
+      $story_id = absint( get_post_meta( $post_id, 'fictioneer_chapter_story', true ) );
+      $story_status = $story_id > 0 ? get_post_status( $story_id ) : false;
+
+      if (
+        $story_id > 0 &&
+        get_post_type( $story_id ) === 'fcn_story' &&
+        is_string( $story_status ) &&
+        ! in_array( $story_status, [ 'trash', 'auto-draft' ], true )
+      ) {
+        fictioneer_chapters_hub_rebuild_story( $story_id, [ absint( $post_id ) ], true );
+      }
     }
   }
 
@@ -1220,17 +1236,23 @@ function fictioneer_chapters_hub_apply_item( array $row, $target_status, array $
     'post_content' => (string) ( $item['content'] ?? '' )
   );
 
-  if ( $row_status === 'update' ) {
-    $target_id = absint( $row['target_post_id'] ?? 0 );
-    $old_story_id = function_exists( 'fictioneer_get_chapter_story_id' )
-      ? absint( fictioneer_get_chapter_story_id( $target_id ) )
-      : absint( get_post_meta( $target_id, 'fictioneer_chapter_story', true ) );
-    $postarr['ID'] = $target_id;
-    $post_id = wp_update_post( wp_slash( $postarr ), true );
-  } else {
-    $postarr['post_status'] = $post_status;
-    $postarr['post_author'] = get_current_user_id() ?: 1;
-    $post_id = wp_insert_post( wp_slash( $postarr ), true );
+  fictioneer_chapters_hub_sync_in_progress( true );
+
+  try {
+    if ( $row_status === 'update' ) {
+      $target_id = absint( $row['target_post_id'] ?? 0 );
+      $old_story_id = function_exists( 'fictioneer_get_chapter_story_id' )
+        ? absint( fictioneer_get_chapter_story_id( $target_id ) )
+        : absint( get_post_meta( $target_id, 'fictioneer_chapter_story', true ) );
+      $postarr['ID'] = $target_id;
+      $post_id = wp_update_post( wp_slash( $postarr ), true );
+    } else {
+      $postarr['post_status'] = $post_status;
+      $postarr['post_author'] = get_current_user_id() ?: 1;
+      $post_id = wp_insert_post( wp_slash( $postarr ), true );
+    }
+  } finally {
+    fictioneer_chapters_hub_sync_in_progress( false );
   }
 
   if ( is_wp_error( $post_id ) || ! $post_id ) {
@@ -1272,6 +1294,85 @@ function fictioneer_chapters_hub_apply_item( array $row, $target_status, array $
 }
 
 /**
+ * Re-entrancy guard tracking whether a Hub Sync chapter batch apply is active.
+ *
+ * @param bool|null $set  Optional flag value to set.
+ *
+ * @return bool True while batch apply / rebuild is running.
+ */
+
+function fictioneer_chapters_hub_sync_in_progress( ?bool $set = null ) : bool {
+  static $active = false;
+
+  if ( $set !== null ) {
+    $active = $set;
+  }
+
+  return $active;
+}
+
+/**
+ * Rebuild, filter, stably sort `fictioneer_story_chapters`, and purge story caches.
+ *
+ * @param int   $story_id           Parent `fcn_story` post ID.
+ * @param array $chapter_additions  Optional chapter IDs to merge into the list.
+ * @param bool  $only_if_changed    Skip meta writes and cache purges when unchanged.
+ *
+ * @return bool True if the story chapter list was updated and caches purged.
+ */
+
+function fictioneer_chapters_hub_rebuild_story( int $story_id, array $chapter_additions = [], bool $only_if_changed = false ) : bool {
+  if ( $story_id < 1 || get_post_type( $story_id ) !== 'fcn_story' ) {
+    return false;
+  }
+
+  $existing = function_exists( 'fictioneer_get_story_chapter_ids' )
+    ? fictioneer_get_story_chapter_ids( $story_id )
+    : get_post_meta( $story_id, 'fictioneer_story_chapters', true );
+
+  if ( ! is_array( $existing ) ) {
+    $existing = [];
+  }
+
+  $current_list = array_values( array_map( 'strval', array_filter( array_map( 'absint', $existing ) ) ) );
+  $merged = array_merge( $existing, $chapter_additions );
+  $valid_ids = Sanitizer_Admin::filter_valid_chapter_ids( $story_id, $merged );
+
+  $order_map = [];
+
+  foreach ( $valid_ids as $cid ) {
+    $cid = absint( $cid );
+    $order_map[ $cid ] = fictioneer_library_hub_sanitize_chapter_order( get_post_meta( $cid, '_fcn_chapter_order', true ) );
+  }
+
+  $sorted_chapters = fictioneer_library_hub_stable_sort_chapters( $valid_ids, $order_map );
+
+  if ( $only_if_changed && $current_list === $sorted_chapters ) {
+    return false;
+  }
+
+  if ( empty( $sorted_chapters ) ) {
+    delete_post_meta( $story_id, 'fictioneer_story_chapters' );
+  } else {
+    update_post_meta( $story_id, 'fictioneer_story_chapters', $sorted_chapters );
+    update_post_meta( $story_id, 'fictioneer_chapters_modified', current_time( 'mysql', true ) );
+  }
+
+  if ( function_exists( 'fictioneer_track_chapter_and_story_updates' ) ) {
+    fictioneer_track_chapter_and_story_updates( $story_id );
+  }
+
+  delete_post_meta( $story_id, 'fictioneer_story_data_collection' );
+  delete_post_meta( $story_id, 'fictioneer_story_chapter_index_html' );
+
+  if ( function_exists( 'fictioneer_delete_cached_story_card' ) ) {
+    fictioneer_delete_cached_story_card( $story_id );
+  }
+
+  return true;
+}
+
+/**
  * Rebuild Story <-> Chapter links, sort by `_fcn_chapter_order`, and refresh caches once per story.
  *
  * @param array $results  Step B apply summary including `applied` entries.
@@ -1282,80 +1383,108 @@ function fictioneer_chapters_hub_after_apply( array $results, array $context ) :
   $affected_stories = [];
   $story_additions = [];
 
-  foreach ( (array) ( $results['applied'] ?? [] ) as $entry ) {
-    $res = is_array( $entry['result'] ?? null ) ? $entry['result'] : [];
-    $chapter_id = absint( $res['post_id'] ?? ( $entry['post_id'] ?? 0 ) );
-    $story_id = absint( $res['story_id'] ?? 0 );
-    $old_story_id = absint( $res['old_story_id'] ?? 0 );
+  fictioneer_chapters_hub_sync_in_progress( true );
 
-    if ( $chapter_id < 1 || $story_id < 1 ) {
-      continue;
-    }
+  try {
+    foreach ( (array) ( $results['applied'] ?? [] ) as $entry ) {
+      $res = is_array( $entry['result'] ?? null ) ? $entry['result'] : [];
+      $chapter_id = absint( $res['post_id'] ?? ( $entry['post_id'] ?? 0 ) );
+      $story_id = absint( $res['story_id'] ?? 0 );
+      $old_story_id = absint( $res['old_story_id'] ?? 0 );
 
-    // If chapter moved from another story, detach from the old story first
-    if ( $old_story_id > 0 && $old_story_id !== $story_id ) {
-      if ( function_exists( 'fictioneer_remove_chapter_from_story' ) ) {
-        fictioneer_remove_chapter_from_story( $chapter_id );
+      if ( $chapter_id < 1 || $story_id < 1 ) {
+        continue;
       }
 
-      $affected_stories[ $old_story_id ] = true;
+      // If chapter moved from another story, detach from the old story first
+      if ( $old_story_id > 0 && $old_story_id !== $story_id ) {
+        if ( function_exists( 'fictioneer_remove_chapter_from_story' ) ) {
+          fictioneer_remove_chapter_from_story( $chapter_id );
+        }
+
+        $affected_stories[ $old_story_id ] = true;
+      }
+
+      // Link chapter to its resolved parent story before filtering story chapters
+      update_post_meta( $chapter_id, 'fictioneer_chapter_story', strval( $story_id ) );
+
+      if ( function_exists( 'fictioneer_set_chapter_story_parent' ) ) {
+        fictioneer_set_chapter_story_parent( $chapter_id, $story_id );
+      }
+
+      $affected_stories[ $story_id ] = true;
+      $story_additions[ $story_id ][] = $chapter_id;
     }
 
-    // Link chapter to its resolved parent story before filtering story chapters
-    update_post_meta( $chapter_id, 'fictioneer_chapter_story', strval( $story_id ) );
-
-    if ( function_exists( 'fictioneer_set_chapter_story_parent' ) ) {
-      fictioneer_set_chapter_story_parent( $chapter_id, $story_id );
+    foreach ( array_keys( $affected_stories ) as $story_id ) {
+      fictioneer_chapters_hub_rebuild_story( $story_id, $story_additions[ $story_id ] ?? [], false );
     }
-
-    $affected_stories[ $story_id ] = true;
-    $story_additions[ $story_id ][] = $chapter_id;
-  }
-
-  foreach ( array_keys( $affected_stories ) as $story_id ) {
-    if ( get_post_type( $story_id ) !== 'fcn_story' ) {
-      continue;
-    }
-
-    $existing = function_exists( 'fictioneer_get_story_chapter_ids' )
-      ? fictioneer_get_story_chapter_ids( $story_id )
-      : get_post_meta( $story_id, 'fictioneer_story_chapters', true );
-
-    if ( ! is_array( $existing ) ) {
-      $existing = [];
-    }
-
-    $merged = array_merge( $existing, $story_additions[ $story_id ] ?? [] );
-    $valid_ids = Sanitizer_Admin::filter_valid_chapter_ids( $story_id, $merged );
-
-    $order_map = [];
-
-    foreach ( $valid_ids as $cid ) {
-      $cid = absint( $cid );
-      $order_map[ $cid ] = fictioneer_library_hub_sanitize_chapter_order( get_post_meta( $cid, '_fcn_chapter_order', true ) );
-    }
-
-    $sorted_chapters = fictioneer_library_hub_stable_sort_chapters( $valid_ids, $order_map );
-
-    if ( empty( $sorted_chapters ) ) {
-      delete_post_meta( $story_id, 'fictioneer_story_chapters' );
-    } else {
-      update_post_meta( $story_id, 'fictioneer_story_chapters', $sorted_chapters );
-      update_post_meta( $story_id, 'fictioneer_chapters_modified', current_time( 'mysql', true ) );
-    }
-
-    if ( function_exists( 'fictioneer_track_chapter_and_story_updates' ) ) {
-      fictioneer_track_chapter_and_story_updates( $story_id );
-    }
-
-    delete_post_meta( $story_id, 'fictioneer_story_data_collection' );
-    delete_post_meta( $story_id, 'fictioneer_story_chapter_index_html' );
-
-    if ( function_exists( 'fictioneer_delete_cached_story_card' ) ) {
-      fictioneer_delete_cached_story_card( $story_id );
-    }
+  } finally {
+    fictioneer_chapters_hub_sync_in_progress( false );
   }
 }
+
+/**
+ * Link and sort a Hub-synced chapter into its parent story when published or made private.
+ *
+ * Covers full editor publishes, Quick Edit, and Bulk Edit without altering manual non-Hub chapters.
+ *
+ * @param string  $new_status  New post status.
+ * @param string  $old_status  Previous post status.
+ * @param WP_Post $post        Post object.
+ */
+
+function fictioneer_chapters_hub_transition_post_status( $new_status, $old_status, $post ) : void {
+  if ( fictioneer_chapters_hub_sync_in_progress() ) {
+    return;
+  }
+
+  if ( ! ( $post instanceof WP_Post ) || $post->post_type !== 'fcn_chapter' ) {
+    return;
+  }
+
+  if (
+    wp_is_post_revision( $post->ID ) ||
+    wp_is_post_autosave( $post->ID ) ||
+    ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE )
+  ) {
+    return;
+  }
+
+  if ( $new_status === $old_status || ! in_array( $new_status, [ 'publish', 'private' ], true ) ) {
+    return;
+  }
+
+  $sync_uid = get_post_meta( $post->ID, '_fcn_sync_uid', true );
+  $chapter_order = get_post_meta( $post->ID, '_fcn_chapter_order', true );
+  $has_uid = is_scalar( $sync_uid ) && trim( (string) $sync_uid ) !== '';
+  $has_order = is_scalar( $chapter_order ) && trim( (string) $chapter_order ) !== '';
+
+  if ( ! $has_uid && ! $has_order ) {
+    return;
+  }
+
+  $story_id = absint( get_post_meta( $post->ID, 'fictioneer_chapter_story', true ) );
+  $story_status = $story_id > 0 ? get_post_status( $story_id ) : false;
+
+  if (
+    $story_id < 1 ||
+    get_post_type( $story_id ) !== 'fcn_story' ||
+    ! is_string( $story_status ) ||
+    in_array( $story_status, [ 'trash', 'auto-draft' ], true )
+  ) {
+    return;
+  }
+
+  fictioneer_chapters_hub_sync_in_progress( true );
+
+  try {
+    fictioneer_chapters_hub_rebuild_story( $story_id, [ absint( $post->ID ) ], true );
+  } finally {
+    fictioneer_chapters_hub_sync_in_progress( false );
+  }
+}
+add_action( 'transition_post_status', 'fictioneer_chapters_hub_transition_post_status', 20, 3 );
 
 // =============================================================================
 // MODULE REGISTRATION
