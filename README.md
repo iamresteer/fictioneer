@@ -12,6 +12,22 @@
 <p align="center"><a href="https://fictioneer-theme.com/" target="_blank">Demo</a> &bull; <a href="https://github.com/Tetrakern/fictioneer/releases">Download</a> &bull; <a href="INSTALLATION.md">Installation</a> &bull; <a href="CUSTOMIZE.md">Customize</a> &bull; <a href="DOCUMENTATION.md">Documentation</a> &bull; <a href="API.md">API</a> &bull; <a href="DEVELOPMENT.md">Development</a> &bull; <a href="FAQ.md">FAQ</a> &bull; <a href="CREDITS.md">Credits</a></p>
 <br>
 
+## Forker Note
+Hi, I'm Resteer, and this is my personal fork of Fictioneer (originally by tetrakern). I'm not a developer—everything changed in this fork is built with AI.
+
+### My Workflow
+I use Gemini and Antigravity (Helium - High) together. I tell Gemini what I want, Gemini gives me prompts and commands to paste into Antigravity, and I paste Antigravity's output back to Gemini. I act as the middleman connecting them and testing the result. I don't know what each line of code means or verify it myself—I let Gemini handle the checks and focus on testing whether the output works.
+
+### Why I Don't Contribute Back Upstream
+I keep these changes in my own fork instead of submitting them to the original repository out of respect for code integrity. AI makes mistakes, and without knowing how to read or properly verify the code, I can't stand behind the process under the hood. As a human, I naturally lean toward *"I don't care about the process, the output matters"*—which works for my own site, but means these changes lack real developer verification and shouldn't be pushed upstream.
+
+### Fork Summary (`v5.36.0`)
+- **Book / Resource Card (`[fictioneer_resource_card]`):** Standalone metadata and download-links card for `post` and `fcn_story` with dark/light theme variables, media picker, and `http`/`https` URL validation.
+- **Downloads HQ (`fcn_download`):** Custom post type (`/download/<slug>/`), `[fictioneer_download id="<ID>"]` shortcode, `downloads.php` template, `sync_uid` / `version_code` tracking, and list columns.
+- **Shared Hub Sync Engine (`_hub-sync.php`):** Schema `fictioneer-hub-export` v1 (2 MB / 500-item cap) JSON export and Preview → Apply import with SHA-256 hash diffing, conflict blocking, `draft` default, and `manage_options` + nonce + single-use transient guards.
+- **Stories & Chapters Hub Sync (`_hub-sync-library.php`):** Single or bulk JSON sync for `fcn_story` and `fcn_chapter` with deterministic `sync_uid` validation, required `story_sync_uid` linking, `_fcn_chapter_order` sorting, cache invalidation, and `transition_post_status` linking on publish.
+- **Branch & Release Workflow:** Changes live on `feature/*` branches, run PHP/JS/hygiene checks in Antigravity, get reviewed and tested, then merge into `main` for tagged releases (`v5.36.x`).
+
 ## About
 
 Fictioneer was originally developed for a closed group of authors and not intended for a public release. This is still reflected in the code, which takes several liberties not considered best practice. You will most likely never find it in official libraries for that reason, meaning installation and updates need to be done manually.
