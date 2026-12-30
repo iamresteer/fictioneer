@@ -618,7 +618,7 @@ function fictioneer_save_download_metabox( $post_id ) {
   }
 
   if ( function_exists( 'fictioneer_validate_save_action_user' ) ) {
-    if ( ! fictioneer_validate_save_action_user( $post_id, 'fcn_download' ) ) {
+    if ( ! fictioneer_validate_save_action_user( $post_id, 'post' ) ) {
       return;
     }
   } elseif ( ! current_user_can( 'edit_post', $post_id ) ) {
