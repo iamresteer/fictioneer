@@ -257,7 +257,7 @@ if ( ! function_exists( 'fictioneer_settings_header' ) ) {
       <div>
         <h1><?php _e( 'Fictioneer', 'fictioneer' ); ?></h1>
         <div class="fictioneer-settings__header-links">
-          <a href="https://github.com/Tetrakern/fictioneer/releases" target="_blank"><?php echo FICTIONEER_VERSION; ?></a>
+          <a href="https://github.com/iamresteer/fictioneer/releases" target="_blank"><?php echo FICTIONEER_VERSION; ?></a>
           &bull;
           <a href="https://github.com/Tetrakern/fictioneer#readme" target="_blank"><?php
             _e( 'Documentation on GitHub', 'fictioneer' );

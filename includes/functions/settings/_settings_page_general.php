@@ -56,7 +56,7 @@ $images = get_template_directory_uri() . '/img/documentation/';
                     printf(
                       __( '<strong>Fictioneer %1$s</strong> is available. Please <a href="%2$s" target="_blank">download</a> and install the latest version at your next convenience.', 'fictioneer' ),
                       $theme_info['last_update_version'],
-                      'https://github.com/Tetrakern/fictioneer/releases'
+                      'https://github.com/iamresteer/fictioneer/releases'
                     );
                   ?></p>
                 </div>

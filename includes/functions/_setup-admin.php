@@ -472,7 +472,7 @@ function fictioneer_check_for_updates() {
 
   // Request to repository
   $response = wp_remote_get(
-    'https://api.github.com/repos/Tetrakern/fictioneer/releases/latest',
+    'https://api.github.com/repos/iamresteer/fictioneer/releases/latest',
     array(
       'headers' => array(
         'User-Agent' => 'FICTIONEER',
@@ -507,8 +507,8 @@ function fictioneer_check_for_updates() {
   if ( $release['assets'] ?? 0 ) {
     $theme_info['last_version_download_url'] = Sanitizer::sanitize_url(
       $release['assets'][0]['browser_download_url'] ?? '',
-      'https://github.com/Tetrakern/'
-    ) ?: 'https://github.com/Tetrakern/fictioneer/releases/';
+      'https://github.com/iamresteer/'
+    ) ?: 'https://github.com/iamresteer/fictioneer/releases/';
   } else {
     $theme_info['last_version_download_url'] = '';
   }
@@ -556,7 +556,7 @@ function fictioneer_admin_update_notice() {
     sprintf(
       __( '<strong>Fictioneer %1$s</strong> is available. Please <a href="%2$s" target="_blank">download</a> and install the latest version at your next convenience.%3$s', 'fictioneer' ),
       $theme_info['last_update_version'],
-      'https://github.com/Tetrakern/fictioneer/releases',
+      'https://github.com/iamresteer/fictioneer/releases',
       $notes ? '<br><details><summary>' . __( 'Release Notes', 'fictioneer' ) . '</summary>' . $notes . '</details>' : ''
     ),
     array(
